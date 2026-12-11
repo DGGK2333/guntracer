@@ -180,6 +180,26 @@ def main() -> int:
         check(sum(s.dx for s in rec._shots[0]) != 0 or sum(s.dy for s in rec._shots[0]) != 0,
               "回放位移全 0")
 
+        # ---------- 引擎实时倍率 ----------
+        print("\n[6b] 引擎运行中实时改倍率")
+        app.notebook.select(app.tab_engine)
+        eng.refresh()
+        app.update()
+        eng.select_macro("t_ar57")
+        eng._start()
+        app.update()
+        check(app.engine is not None and app.engine.running, "引擎已启动")
+        before = app.engine.effective_scale[1]
+        eng.var_gain_y.set("1.5")
+        eng._apply_gain_live()          # 跳过 120ms 防抖，直接应用
+        app.update()
+        after = app.engine.effective_scale[1]
+        check(abs(after - before * 1.5) < 1e-6,
+              f"运行中改倍率即时生效（{before:.4g} -> {after:.4g}）")
+        check(app.engine.running, "改倍率后引擎仍在运行，无需重启")
+        eng._stop()
+        app.update()
+
         # ---------- 设置页 ----------
         print("\n[7] 设置页")
         app.notebook.select(app.tab_settings)

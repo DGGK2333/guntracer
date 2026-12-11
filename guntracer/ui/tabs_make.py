@@ -177,10 +177,10 @@ class MakeTab(ttk.Frame):
                 row=0, column=9 + index, padx=(2, 0))
         bar.columnconfigure(9 + len(GAIN_PRESETS), weight=0)
 
-        self._gain_info = common.InfoLabel(bar, "", wrap=520)
-        self._gain_info.grid(row=1, column=0, columnspan=14, sticky="w", pady=(2, 2))
+        self._gain_info = common.InfoLabel(bar, "", wrap=760)
+        self._gain_info.grid(row=1, column=0, columnspan=15, sticky="w", pady=(1, 1))
 
-        ttk.Button(bar, text="生成并上机", bootstyle="success",
+        ttk.Button(bar, text="生成并上机（立刻交给内置引擎）", bootstyle="success",
                    command=lambda: self._generate(True)).grid(
             row=2, column=0, columnspan=5, sticky="ew", padx=(0, 6))
         ttk.Button(bar, text="生成并保存", bootstyle="secondary",
@@ -189,8 +189,6 @@ class MakeTab(ttk.Frame):
         ttk.Button(bar, text="装进 QuickInput（可选）", bootstyle="secondary-outline",
                    command=self._install_external).grid(
             row=2, column=10, columnspan=5, sticky="ew")
-        ttk.Label(bar, text="「上机」= 立刻交给内置引擎，不需要任何第三方软件",
-                  style="Muted.TLabel").grid(row=3, column=0, columnspan=15, sticky="w")
 
     # ------------------------------------------------------------ 右栏
     def _build_right(self, parent) -> None:
@@ -214,7 +212,7 @@ class MakeTab(ttk.Frame):
         ttk.Button(tip, text="清空手动点", bootstyle="secondary-outline",
                    command=self._clear_manual).pack(side="right")
 
-        self.warn_text = common.WarnPanel(parent, height=4)
+        self.warn_text = common.WarnPanel(parent, height=3)
         self.warn_text.grid(row=3, column=0, sticky="ew", pady=(6, 0))
 
     # ------------------------------------------------------------ 初始化

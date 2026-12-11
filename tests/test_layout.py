@@ -156,7 +156,7 @@ def audit_gain_visible(app, label):
     # 生成按钮常驻底栏
     for text in ("生成并上机", "生成并保存"):
         btn = next((b for b in walk(make, [])
-                    if b.winfo_class() == "TButton" and str(b.cget("text")) == text), None)
+                    if b.winfo_class() == "TButton" and text in str(b.cget("text"))), None)
         if check(btn is not None, f"{label} 有「{text}」按钮"):
             check(btn.winfo_rooty() + btn.winfo_height() <= bottom,
                   f"{label}「{text}」在可视区内")

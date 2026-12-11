@@ -208,18 +208,35 @@ class RecoilEngine:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._stats = EngineStats()
-        # 倍率作用在「基准缩放」上：基准取显式覆盖值，否则取宏自己的 moveScale
-        base_x = float(cfg.scale_x if cfg.scale_x else macro.get("moveScaleX", 1.0))
-        base_y = float(cfg.scale_y if cfg.scale_y else macro.get("moveScaleY", 1.0))
-        gain = Gain(y_factor=cfg.gain_y, x_factor=cfg.gain_x, lock=cfg.lock, ratio=cfg.x_ratio)
-        gain.validate(base_x, base_y)
-        eff_x, eff_y = gain.effective(base_x, base_y)
-        self.effective_scale = (eff_x, eff_y)
-        self._shots = playback_steps(macro, eff_x, eff_y, cfg.rate)
+        self.effective_scale = (float(macro.get("moveScaleX", 1.0)),
+                                float(macro.get("moveScaleY", 1.0)))
+        self.apply_gain(Gain(y_factor=cfg.gain_y, x_factor=cfg.gain_x,
+                             lock=cfg.lock, ratio=cfg.x_ratio),
+                        scale_x=cfg.scale_x, scale_y=cfg.scale_y, rate=cfg.rate)
         if not self._shots:
             raise ValueError("这个宏里没有可回放的补偿段（actions 为空或格式不符）")
         self._interval_ms = sum(s.wait_ms for s in self._shots[0])
         self._stats.target_rpm = 60000.0 / self._interval_ms if self._interval_ms > 0 else 0.0
+
+    # ---- 实时调参 ----
+    def apply_gain(self, gain: Gain, scale_x=None, scale_y=None, rate=None) -> tuple:
+        """即时套用倍率/基准/速度，**运行中调用也会在下一发生效**。
+
+        重建的是「回放步骤」而不是宏文件：宏本身不动，所以工程里的产物保持可复现。
+        """
+        base_x = float(scale_x) if scale_x else float(self.macro.get("moveScaleX", 1.0))
+        base_y = float(scale_y) if scale_y else float(self.macro.get("moveScaleY", 1.0))
+        gain.validate(base_x, base_y)
+        eff_x, eff_y = gain.effective(base_x, base_y)
+        shots = playback_steps(self.macro, eff_x, eff_y,
+                              rate if rate and rate > 0 else self.cfg.rate)
+        with self._lock:
+            self._shots = shots
+            self.effective_scale = (eff_x, eff_y)
+            interval = sum(step.wait_ms for step in shots[0]) if shots else 0.0
+            self._interval_ms = interval
+            self._stats.target_rpm = (60000.0 / interval) if interval > 0 else 0.0
+        return eff_x, eff_y
 
     # ---- 生命周期 ----
     @property
@@ -324,7 +341,11 @@ class RecoilEngine:
                     # 落后超过 50ms（掉帧/卡顿），重新对齐，避免补偿风暴
                     next_deadline = now
 
-                shot = self._shots[idx % len(self._shots)]
+                all_shots = self._shots           # 取一次引用，避免中途被替换导致索引错位
+                if not all_shots:
+                    time.sleep(0.002)
+                    continue
+                shot = all_shots[idx % len(all_shots)]
                 self._play_shot(shot)
                 idx += 1
                 shots += 1

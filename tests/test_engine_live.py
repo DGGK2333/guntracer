@@ -94,6 +94,30 @@ def main() -> int:
         check(eng.snapshot().firing is False, "松开后 firing 归位")
         check(spy.total_dy > 10, f"位移方向与宏一致：累计 dy={spy.total_dy}")
 
+        # 运行中改倍率：不重启，位移量应立刻按倍数变化
+        from guntracer.core.gain import Gain
+
+        spy.clear()
+        eng3 = E.RecoilEngine(macro, cfg)
+        eng3.start()
+        time.sleep(0.2)
+        key_event(VK_TRIGGER, up=False)
+        time.sleep(0.5)
+        base_dy = abs(spy.total_dy)
+        spy.clear()
+        eng3.apply_gain(Gain(y_factor=2.0, lock=True, ratio=1.0))
+        time.sleep(0.5)
+        boosted_dy = abs(spy.total_dy)
+        key_event(VK_TRIGGER, up=True)
+        time.sleep(0.2)
+        still_running = eng3.running
+        eng3.stop()
+        check(base_dy > 0 and boosted_dy > 0,
+              f"改倍率前后都有注入（{base_dy} / {boosted_dy}）")
+        ratio = boosted_dy / base_dy if base_dy else 0
+        check(1.5 <= ratio <= 2.6, f"改倍率后位移约为 2 倍（实测 {ratio:.2f}x）")
+        check(still_running, "改倍率不需要重启引擎")
+
         # 开关热键：按下 F11 后应暂停，暂停期间不得注入
         spy.clear()
         eng2 = E.RecoilEngine(macro, cfg)
