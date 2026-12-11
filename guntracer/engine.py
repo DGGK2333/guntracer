@@ -360,23 +360,21 @@ class RecoilEngine:
 
 # ---------------------------------------------------------------- 键名
 
+# 键名表：用紧凑规格生成，省掉 40 行字面量
 VK_NAMES = {
-    0x01: "鼠标左键", 0x02: "鼠标右键", 0x04: "鼠标中键", 0x05: "鼠标侧键1", 0x06: "鼠标侧键2",
     0x08: "Backspace", 0x09: "Tab", 0x0D: "Enter", 0x10: "Shift", 0x11: "Ctrl",
     0x12: "Alt", 0x13: "Pause", 0x1B: "Esc", 0x20: "空格", 0x2C: "PrintScreen",
     0x21: "PageUp", 0x22: "PageDown", 0x23: "End", 0x24: "Home",
-    0x25: "←", 0x26: "↑", 0x27: "→", 0x28: "↓",
-    0x2D: "Insert", 0x2E: "Delete", 0x5B: "左Win", 0x5C: "右Win", 0x5D: "Menu",
-    0x14: "CapsLock", 0x90: "NumLock", 0x91: "ScrollLock",
+    0x25: "←", 0x26: "↑", 0x27: "→", 0x28: "↓", 0x2D: "Insert", 0x2E: "Delete",
+    0x5B: "左Win", 0x5C: "右Win", 0x5D: "Menu", 0x14: "CapsLock",
+    0x90: "NumLock", 0x91: "ScrollLock",
+    0x01: "鼠标左键", 0x02: "鼠标右键", 0x04: "鼠标中键",
+    0x05: "鼠标侧键1", 0x06: "鼠标侧键2",
 }
-for _i in range(12):
-    VK_NAMES[0x70 + _i] = f"F{_i + 1}"
-for _i in range(26):
-    VK_NAMES[0x41 + _i] = chr(0x41 + _i)
-for _i in range(10):
-    VK_NAMES[0x30 + _i] = str(_i)
-for _i in range(10):
-    VK_NAMES[0x60 + _i] = f"小键盘{_i}"
+VK_NAMES.update({0x70 + i: f"F{i + 1}" for i in range(12)})
+VK_NAMES.update({0x41 + i: chr(0x41 + i) for i in range(26)})
+VK_NAMES.update({0x30 + i: str(i) for i in range(10)})
+VK_NAMES.update({0x60 + i: f"小键盘{i}" for i in range(10)})
 
 
 def vk_name(vk: int) -> str:

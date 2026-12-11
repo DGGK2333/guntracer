@@ -13,7 +13,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
-from . import paths, quickinput
+from . import config as paths
+from . import quickinput
 from .core.macro import macro_summary
 
 
@@ -36,10 +37,6 @@ class MacroRecord:
     installed_path: str = ""
     stale: bool = False          # 已装副本与工程文件内容不同
     valid: bool = True
-
-    @property
-    def size_hint(self) -> str:
-        return f"{self.blocks} 段 × {self.segments} 分"
 
 
 class Library:
@@ -91,9 +88,6 @@ class Library:
         entry = self._meta.setdefault(name, {})
         entry.update(kwargs)
         self.save()
-
-    def meta_for(self, name: str) -> dict:
-        return dict(self._meta.get(name, {}))
 
     # ---- 扫描 ----
     def scan(self, qi_root: str = "") -> List[MacroRecord]:

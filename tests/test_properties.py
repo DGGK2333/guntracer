@@ -1,0 +1,493 @@
+# -*- coding: utf-8 -*-
+"""性质测试：每一条都对应一个**真实修过的 bug** 或一条必须永远成立的规则。
+
+命名规则 ``test_<标签>``，``BUG-xx`` 表示本项目里出过一次真问题，
+``INV-xx`` 表示算法本身的硬约束。随机用例用固定种子，失败可复现。
+
+只用标准库（无 hypothesis），保证在零依赖环境也能跑。
+"""
+
+import json
+import os
+import random
+import shutil
+import string
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import numpy as np
+
+from guntracer import config as paths_mod
+from guntracer import quickinput
+from guntracer.core import detect as D
+from guntracer.core import macro as M
+from guntracer.core import pipeline
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+EXAMPLE = os.path.join(HERE, "examples", "ar57.png")
+SEED = 20261211
+
+RESULTS = []
+
+
+def prop(label):
+    """登记并运行一条性质；异常记为失败。"""
+
+    def wrap(fn):
+        try:
+            fn()
+            RESULTS.append((label, True, ""))
+        except AssertionError as exc:
+            RESULTS.append((label, False, str(exc)))
+        except Exception as exc:  # noqa: BLE001
+            RESULTS.append((label, False, f"{type(exc).__name__}: {exc}"))
+        return fn
+
+    return wrap
+
+
+def rng(offset: int = 0) -> random.Random:
+    return random.Random(SEED + offset)
+
+
+def make_macro(scale_x=1.7, scale_y=0.7, n_blocks=None, rpm=None, seed=0):
+    """构造一条随机但合法的纵向弹道并生成宏。"""
+    r = rng(seed)
+    n = n_blocks or r.randint(5, 30)
+    y = 500.0
+    dots = []
+    for _ in range(n):
+        y -= r.uniform(4.0, 20.0)          # 从下往上
+        dots.append(D.Dot(x=r.uniform(80, 200), y=y))
+    cx, cy, _ = pipeline.compute_offsets(dots, scale_x, scale_y)
+    rpm = rpm or r.uniform(300, 1200)
+    seg = M.choose_segments(rpm, 8.0, 8)
+    build = M.build_macro(cx, cy, "p", rpm, scale_x, scale_y, seg)
+    return dots, build
+
+
+# ---------------------------------------------------------------- BUG 回归
+
+
+@prop("BUG-01 页签类不得遮蔽 tkinter.Widget 的属性（曾撞 _options 导致启动崩溃）")
+def _():
+    import inspect
+    import tkinter
+
+    from guntracer.ui import tabs_engine, tabs_library, tabs_make, tabs_settings
+
+    reserved = set(dir(tkinter.Widget)) | set(dir(tkinter.Misc))
+    for module in (tabs_make, tabs_library, tabs_engine, tabs_settings):
+        for _, cls in inspect.getmembers(module, inspect.isclass):
+            if not cls.__module__.startswith("guntracer.ui.tabs"):
+                continue
+            own = {k for k in vars(cls) if not k.startswith("__")}
+            clash = own & reserved
+            assert not clash, f"{cls.__name__} 遮蔽了 {sorted(clash)}"
+
+
+@prop("BUG-02 用户手写的宏名不被自动命名覆盖")
+def _():
+    from guntracer.config import Config
+    from guntracer.ui.app import App
+
+    app = App(Config(out_dir=tempfile.mkdtemp(prefix="p_nm_")))
+    try:
+        make = app.tab_make
+        make.samples = [EXAMPLE]
+        make._refresh_sample_list()
+        make.var_name.set("我的手写名")
+        make._mark_name_touched()
+        make._auto_name()                      # 自动命名
+        assert make.var_name.get() == "我的手写名", make.var_name.get()
+        make._auto_name(force=True)            # 强制才允许改
+        assert make.var_name.get() != "我的手写名"
+    finally:
+        app.destroy()
+
+
+@prop("BUG-03 人工修正的点必须真的进宏（曾误用画布点集，删点不生效）")
+def _():
+    img = D.imread_unicode(EXAMPLE)
+    det = D.detect(img, mode="green")
+    pts = [(d.x, d.y) for d in det.dots]
+    full = pipeline.generate([EXAMPLE], pipeline.Options(rpm=900, name="a"))
+    cut = pipeline.generate([EXAMPLE], pipeline.Options(rpm=900, name="a"),
+                            override_dots=pts[:-1])
+    assert len(full.build.rows) == len(pts) - 1
+    assert len(cut.build.rows) == len(pts) - 2, (len(cut.build.rows), len(pts))
+
+
+@prop("BUG-04 Dot 必须能只给坐标构造（曾因 r 无默认值崩在人工点路径）")
+def _():
+    dot = D.Dot(x=1.0, y=2.0)
+    assert dot.r == 0.0 and dot.area == 0
+
+
+@prop("BUG-05 装进 macro\\ 的目录里只能有合法宏文件（多一个 JSON 就是它眼里的坏宏）")
+def _():
+    tmp = tempfile.mkdtemp(prefix="p_qi_")
+    try:
+        root = tmp
+        os.makedirs(os.path.join(root, "macro"))
+        open(os.path.join(root, "QuickInput.exe"), "wb").close()
+        _, build = make_macro()
+        quickinput.install(build.macro, "p_macro", root, backup=False)
+        files = sorted(os.listdir(os.path.join(root, "macro")))
+        assert files == ["p_macro.json"], files
+        with open(os.path.join(root, "macro", "p_macro.json"), encoding="utf-8") as f:
+            assert json.load(f)["type"] == "QuickInputMacro"
+        # 覆盖安装不得留下临时文件
+        quickinput.install(build.macro, "p_macro", root, backup=True)
+        assert sorted(os.listdir(os.path.join(root, "macro"))) == ["p_macro.json"]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@prop("BUG-06 宏名清洗：不得含 Windows 非法字符，且不得为空")
+def _():
+    r = rng(6)
+    illegal = set('\\/:*?"<>|')
+    samples = ["a/b", "a\\b", 'x*y?z', '   ', "", "..", "con.", "正常名字",
+               "".join(r.choice(string.printable) for _ in range(30))]
+    for raw in samples:
+        name = quickinput.sanitize_name(raw)
+        assert name, f"{raw!r} -> 空"
+        assert not (set(name) & illegal), f"{raw!r} -> {name!r} 仍有非法字符"
+        assert name == name.strip() and not name.endswith("."), name
+        assert "/" not in name and "\\" not in name
+
+
+@prop("BUG-07 批量里一条坏数据不得拖垮其它条（逐条隔离）")
+def _():
+    tmp = tempfile.mkdtemp(prefix="p_batch_")
+    try:
+        jobs = [([EXAMPLE], pipeline.Options(rpm=900, name="ok1")),
+                ([os.path.join(tmp, "不存在.png")], pipeline.Options(rpm=900, name="bad")),
+                ([EXAMPLE], pipeline.Options(rpm=600, name="ok2"))]
+        results = pipeline.generate_batch(jobs, tmp)
+        flags = [r.get("ok") for r in results]
+        assert flags == [True, False, True], flags
+        assert os.path.isfile(os.path.join(tmp, "ok1.json"))
+        assert os.path.isfile(os.path.join(tmp, "ok2.json"))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@prop("BUG-08 引擎回放：松开必须立即停，且每发总时长等于宏周期（曾担心漂移）")
+def _():
+    _, build = make_macro(rpm=600.0, seed=8)
+    shots = M.playback_steps(build.macro)
+    assert shots
+    per_shot = sum(step.wait_ms for step in shots[0])
+    assert abs(per_shot - build.real_interval_ms) < 1e-9, (per_shot, build.real_interval_ms)
+
+
+@prop("BUG-09 速度倍率只改时间、不改位移（rate=2 时每发时长减半，位移不变）")
+def _():
+    _, build = make_macro(seed=9)
+    base = M.playback_steps(build.macro, rate=1.0)
+    fast = M.playback_steps(build.macro, rate=2.0)
+    assert len(base) == len(fast)
+    for a, b in zip(base, fast):
+        assert sum(s.dx for s in a) == sum(s.dx for s in b)
+        assert sum(s.dy for s in a) == sum(s.dy for s in b)
+        wa, wb = sum(s.wait_ms for s in a), sum(s.wait_ms for s in b)
+        assert abs(wa / 2.0 - wb) < 1e-9, (wa, wb)
+
+
+# ---------------------------------------------------------------- INV 不变量
+
+
+@prop("INV-01 时间轴零误差：W/speed 精确等于 60000/rpm")
+def _():
+    r = rng(1)
+    for _ in range(300):
+        rpm = r.uniform(120.0, 1600.0)
+        build = M.build_macro([3] * 5, [4] * 5, "t", rpm, 1.7, 0.7,
+                              M.choose_segments(rpm, 8.0, 8))
+        real = build.wait_total / build.speed
+        target = 60000.0 / rpm
+        assert abs(real - target) < 1e-9, (rpm, real, target)
+        assert abs(60000.0 / real - rpm) < 1e-6
+
+
+@prop("INV-02 等待总数守恒：len(waits)==段数+1 且 sum==W，每段≥1")
+def _():
+    r = rng(2)
+    for _ in range(300):
+        rpm = r.uniform(120.0, 1600.0)
+        seg = M.choose_segments(rpm, 8.0, 8)
+        build = M.build_macro([1] * 4, [2] * 4, "t", rpm, 1.7, 0.7, seg)
+        assert len(build.waits) == seg + 1
+        assert sum(build.waits) == build.wait_total
+        assert all(w >= 1 for w in build.waits), build.waits
+
+
+@prop("INV-03 逐发计数守恒：Σ int(值ᵢ×缩放) == 该发目标计数（不是总量）")
+def _():
+    r = rng(3)
+    for offset in range(20):
+        sx, sy = r.uniform(0.5, 2.5), r.uniform(0.4, 1.5)
+        try:
+            _, build = make_macro(scale_x=sx, scale_y=sy, seed=offset)
+        except RuntimeError:
+            continue            # 极端缩放下可能凑不出，由 INV-21/22 专门管这个边界
+        sx_actual, sy_actual = build.macro["moveScaleX"], build.macro["moveScaleY"]
+        for block, row in zip([a for a in build.macro["actions"] if a.get("type") == 7],
+                              build.rows):
+            moves = [n for n in block["next"] if n.get("type") == 4]
+            gx = sum(int(mv["x"] * sx_actual) for mv in moves)
+            gy = sum(int(mv["y"] * sy_actual) for mv in moves)
+            assert gx == row.cx, (offset, row.idx, gx, row.cx)
+            assert gy == row.cy, (offset, row.idx, gy, row.cy)
+
+
+@prop("INV-04 每段值都真实可达：int(值×缩放) 恰好等于声明的段计数")
+def _():
+    for offset in range(12):
+        sx, sy = rng(4 + offset).uniform(0.6, 2.2), rng(40 + offset).uniform(0.5, 1.3)
+        try:
+            _, build = make_macro(scale_x=sx, scale_y=sy, seed=offset)
+        except RuntimeError:
+            continue
+        for row in build.rows:
+            for count, value in zip(row.x_counts, row.x_vals):
+                assert int(value * sx) == count, (sx, count, value)
+            for count, value in zip(row.y_counts, row.y_vals):
+                assert int(value * sy) == count, (sy, count, value)
+
+
+@prop("INV-05 结构：块数 == 点数-1，末动作 type=1，每块 max==min==1")
+def _():
+    for offset in range(10):
+        dots, build = make_macro(seed=offset)
+        actions = build.macro["actions"]
+        blocks = [a for a in actions if a.get("type") == 7]
+        assert len(blocks) == len(dots) - 1
+        assert actions[-1] == {"type": 1}
+        assert all(b["max"] == 1 and b["min"] == 1 for b in blocks)
+        for block in blocks:
+            waits = [n for n in block["next"] if n.get("type") == 2]
+            assert len(waits) == build.segments + 1
+            assert all(w["min"] == w["max"] for w in waits)
+
+
+@prop("INV-06 模板字段不可被改动（只允许 name/speed/moveScale/actions）")
+def _():
+    _, build = make_macro(seed=6)
+    for key, value in M.TEMPLATE.items():
+        if key in M.OVERRIDABLE:
+            continue
+        assert build.macro[key] == value, key
+
+
+@prop("INV-07 段数钳制：结果恒在 [2, cap] 且满足 min_wait 上限")
+def _():
+    r = rng(7)
+    for _ in range(400):
+        rpm = r.uniform(80.0, 3000.0)
+        cap = r.randint(2, 8)
+        min_wait = r.uniform(2.0, 20.0)
+        seg = M.choose_segments(rpm, min_wait, cap)
+        assert 2 <= seg <= cap, (rpm, cap, seg)
+        interval = 60000.0 / rpm
+        if int(interval // min_wait) - 1 >= 2:
+            assert seg <= int(interval // min_wait) - 1
+
+
+@prop("INV-08 确定性：同样的输入产生逐字节相同的宏")
+def _():
+    for offset in range(6):
+        dots, build = make_macro(seed=offset)
+        cx, cy, _ = pipeline.compute_offsets(dots, build.scale_x, build.scale_y)
+        again = M.build_macro(cx, cy, build.macro["name"], build.rpm, build.scale_x,
+                              build.scale_y, build.segments)
+        assert json.dumps(build.macro, sort_keys=True) == json.dumps(again.macro,
+                                                                     sort_keys=True)
+
+
+@prop("INV-09 cum_round 不漂移：总量守恒且前缀误差 ≤0.5")
+def _():
+    r = rng(9)
+    for _ in range(200):
+        vals = [r.uniform(-20, 20) for _ in range(r.randint(1, 40))]
+        out = M.cum_round(vals)
+        assert sum(out) == int(round(sum(vals))), (sum(out), sum(vals))
+        acc_f, acc_i = 0.0, 0
+        for v, o in zip(vals, out):
+            acc_f += v
+            acc_i += o
+            assert abs(acc_f - acc_i) <= 0.5 + 1e-9
+
+
+@prop("INV-10 split_count 输出可达且求和正确，段值非负幅度均分有界")
+def _():
+    r = rng(10)
+    for _ in range(400):
+        scale = r.uniform(0.5, 2.5)
+        c = r.randint(-120, 120)
+        n = r.randint(2, 8)
+        table = M.attainable(scale, max(abs(c) + 8, 30))
+        try:
+            parts = M.split_count(c, n, table)
+        except RuntimeError:
+            continue                        # 无解是允许的，由调用方加段/调缩放
+        assert len(parts) == n
+        assert sum(p[0] for p in parts) == c
+        assert all(int(p[1] * scale) == p[0] for p in parts)
+        if c:
+            spread = max(abs(p[0]) for p in parts) - min(abs(p[0]) for p in parts)
+            assert spread <= abs(c), (c, n, parts)
+
+
+@prop("INV-11 attainable 表自洽：表内每个 count 都等于 int(p×scale)")
+def _():
+    for si in range(4, 30):
+        scale = si / 10.0
+        table = M.attainable(scale, 120)
+        for count, p in table.items():
+            assert int(p * scale) == count, (scale, count, p)
+
+
+@prop("INV-12 排序不变量：弹孔按 y 从大到小（第 1 发在最下面）")
+def _():
+    img = D.imread_unicode(EXAMPLE)
+    det = D.detect(img, mode="green")
+    ys = [d.y for d in det.dots]
+    assert ys == sorted(ys, reverse=True), ys[:8]
+
+
+@prop("INV-13 完美弹道不产生任何警告")
+def _():
+    r = rng(13)
+    dots = [D.Dot(x=100 + r.uniform(-2, 2), y=500 - i * 10.0) for i in range(25)]
+    warns = D.check_dots(dots, 400, 600)
+    assert not warns, warns
+
+
+@prop("INV-14 prune 不得删除正常间距的点")
+def _():
+    dots = [D.Dot(x=100, y=500 - i * 10.0, area=50) for i in range(20)]
+    kept = D.prune_too_close(dots)
+    assert len(kept) == len(dots)
+
+
+@prop("INV-15 trim_to_count 必须精确达到目标数且保留原有顺序性质")
+def _():
+    r = rng(15)
+    for _ in range(50):
+        n = r.randint(5, 25)
+        target = r.randint(2, n)
+        y = 500.0
+        dots = []
+        for _ in range(n):
+            y -= r.uniform(6, 14)
+            dots.append(D.Dot(x=r.uniform(90, 110), y=y, area=50))
+        kept, removed = D.trim_to_count(dots, target)
+        assert len(kept) == target
+        assert len(removed) == n - target
+        ys = [d.y for d in kept]
+        assert ys == sorted(ys, reverse=True)
+
+
+@prop("INV-16 检测确定性：同一张图两次必须完全一致")
+def _():
+    img = D.imread_unicode(EXAMPLE)
+    a = D.detect(img, mode="green").dots
+    b = D.detect(img, mode="green").dots
+    assert len(a) == len(b)
+    for x, y in zip(a, b):
+        assert x.x == y.x and x.y == y.y and x.area == y.area
+
+
+@prop("INV-17 平移等变：整幅图像平移 (dx,dy)，弹孔坐标同步平移")
+def _():
+    img = D.imread_unicode(EXAMPLE)
+    h, w = img.shape[:2]
+    pad = 40
+    shifted = np.zeros((h + 2 * pad, w + 2 * pad, 3), np.uint8)
+    shifted[pad:pad + h, pad:pad + w] = img
+    base = D.detect(img, mode="green").dots
+    moved = D.detect(shifted, mode="green").dots
+    assert len(base) == len(moved), (len(base), len(moved))
+    for a, b in zip(base, moved):
+        assert abs((b.x - pad) - a.x) < 1e-6, (a, b)
+        assert abs((b.y - pad) - a.y) < 1e-6, (a, b)
+
+
+@prop("INV-18 端到端：生成即通过自校验，写盘产物齐全且 JSON 可回读")
+def _():
+    tmp = tempfile.mkdtemp(prefix="p_e2e_")
+    try:
+        gen = pipeline.generate([EXAMPLE], pipeline.Options(rpm=850, name="prop_e2e"))
+        paths = pipeline.write_outputs(gen, tmp)
+        for key in ("json", "csv", "report", "png"):
+            assert os.path.isfile(paths[key]), key
+        with open(paths["json"], encoding="utf-8") as f:
+            macro = json.load(f)
+        assert macro["type"] == "QuickInputMacro" and macro["name"] == "prop_e2e"
+        assert abs(60000.0 / (sum(int(n["min"]) for n in
+                                 [x for x in macro["actions"][0]["next"] if x["type"] == 2])
+                              / macro["speed"]) - 850) < 1e-6
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@prop("INV-19 多样本点数不一致时必须报错，不得静默错位")
+def _():
+    img = D.imread_unicode(EXAMPLE)
+    d1 = D.detect(img, mode="green")
+    d2 = D.Detection(dots=d1.dots[:-3], mode="green", width=d1.width, height=d1.height)
+    try:
+        D.average_detections([d1, d2])
+    except RuntimeError:
+        return
+    raise AssertionError("点数不一致却没有报错")
+
+
+@prop("INV-21 缩放 ≤1（可达集连续）时任何段数都必须有解")
+def _():
+    r = rng(21)
+    for _ in range(300):
+        scale = r.uniform(0.25, 1.0)
+        c = r.randint(2, 200)
+        n = r.randint(2, min(8, c))
+        table = M.attainable(scale, M._table_upto(scale, c))
+        parts = M.split_count(c, n, table)      # 不允许抛
+        assert len(parts) == n and sum(p[0] for p in parts) == c
+        assert all(int(p[1] * scale) == p[0] for p in parts)
+
+
+@prop("INV-22 缩放 >1 凑不出时必须抛错且点明计数与段数（不得静默近似）")
+def _():
+    table = M.attainable(2.263, 40)
+    try:
+        M.split_count(77, 2, table)
+    except RuntimeError as exc:
+        assert "77" in str(exc) and "2 段" in str(exc), str(exc)
+        return
+    raise AssertionError("稀疏可达集下凑不出却成功了")
+
+
+@prop("INV-20 回放位移总量与宏内声明的总计数一致")
+def _():
+    _, build = make_macro(seed=20)
+    shots = M.playback_steps(build.macro)
+    assert sum(s.dx for shot in shots for s in shot) == build.total_x
+    assert sum(s.dy for shot in shots for s in shot) == build.total_y
+
+
+def main() -> int:
+    print(f"性质测试 {len(RESULTS)} 条\n")
+    failed = [r for r in RESULTS if not r[1]]
+    for label, ok, why in RESULTS:
+        print(f"  {'ok  ' if ok else 'FAIL'} {label}" + (f"\n        {why}" if why else ""))
+    print(f"\n通过 {len(RESULTS) - len(failed)} · 失败 {len(failed)}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

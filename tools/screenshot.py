@@ -10,7 +10,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from guntracer import paths
+from guntracer import config as paths
 from guntracer.config import Config
 from guntracer.core import pipeline
 

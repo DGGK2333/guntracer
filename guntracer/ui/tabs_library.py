@@ -7,15 +7,17 @@ from typing import Dict, List
 
 import ttkbootstrap as ttk
 
-from .. import engine as engine_mod
-from .. import paths, quickinput
-from . import theme
+from .. import quickinput
+from . import common, theme
 from .widgets import Card
+
+COLUMNS = (("name", "宏名", 190, "w"), ("rpm", "射速", 70, "center"),
+           ("seg", "每发分段", 80, "center"), ("blocks", "补偿段", 70, "center"),
+           ("scale", "缩放 X/Y", 100, "center"), ("key", "触发键", 90, "center"),
+           ("state", "状态", 110, "center"))
 
 
 class LibraryTab(ttk.Frame):
-    COLUMNS = ("name", "rpm", "seg", "blocks", "scale", "key", "state")
-
     def __init__(self, master, app):
         super().__init__(master, padding=(8, 8))
         self.app = app
@@ -28,26 +30,23 @@ class LibraryTab(ttk.Frame):
 
         toolbar = ttk.Frame(self)
         toolbar.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
-        ttk.Button(toolbar, text="刷新", bootstyle="secondary-outline",
-                   command=self.refresh).pack(side="left", padx=(0, 4))
-        ttk.Button(toolbar, text="打开工程目录", bootstyle="secondary-outline",
-                   command=self._open_out_dir).pack(side="left", padx=(0, 4))
-        ttk.Button(toolbar, text="打开 QuickInput 目录", bootstyle="secondary-outline",
-                   command=self._open_qi_dir).pack(side="left")
+        for text, command in (("刷新", self.refresh),
+                              ("打开工程目录", self._open_out_dir),
+                              ("打开 QuickInput 目录", lambda: common.qi_open(self.app))):
+            ttk.Button(toolbar, text=text, bootstyle="secondary-outline",
+                       command=command).pack(side="left", padx=(0, 4))
         self.var_count = tk.StringVar(value="")
-        ttk.Label(toolbar, textvariable=self.var_count, style="Muted.TLabel").pack(side="right")
+        ttk.Label(toolbar, textvariable=self.var_count,
+                  style="Muted.TLabel").pack(side="right")
 
-        self.tree = ttk.Treeview(self, columns=self.COLUMNS, show="headings", height=16)
-        headings = {"name": ("宏名", 190), "rpm": ("射速", 70), "seg": ("每发分段", 80),
-                    "blocks": ("补偿段", 70), "scale": ("缩放 X/Y", 100),
-                    "key": ("触发键", 90), "state": ("状态", 110)}
-        for col, (title, width) in headings.items():
-            self.tree.heading(col, text=title)
-            self.tree.column(col, width=width, anchor="center" if col != "name" else "w")
+        self.tree = ttk.Treeview(self, columns=[c[0] for c in COLUMNS],
+                                 show="headings", height=16)
+        for key, title, width, anchor in COLUMNS:
+            self.tree.heading(key, text=title)
+            self.tree.column(key, width=width, anchor=anchor)
         self.tree.grid(row=1, column=0, sticky="nsew", padx=(0, 8))
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
         self.tree.bind("<Double-1>", lambda _e: self._use_in_engine())
-
         scroll = ttk.Scrollbar(self, orient="vertical", command=self.tree.yview)
         scroll.grid(row=1, column=0, sticky="nse", padx=(0, 8))
         self.tree.configure(yscrollcommand=scroll.set)
@@ -59,37 +58,31 @@ class LibraryTab(ttk.Frame):
 
         acts = Card(right, "操作")
         acts.grid(row=0, column=0, sticky="ew")
-        row1 = ttk.Frame(acts)
-        ttk.Button(row1, text="安装/覆盖", bootstyle="info",
-                   command=self._install).pack(side="left", padx=(0, 4), fill="x", expand=True)
-        ttk.Button(row1, text="卸载", bootstyle="secondary-outline",
-                   command=self._uninstall).pack(side="left", fill="x", expand=True)
-        acts.add_full(row1)
-        row2 = ttk.Frame(acts)
-        ttk.Button(row2, text="设为引擎当前", bootstyle="success-outline",
-                   command=self._use_in_engine).pack(side="left", padx=(0, 4), fill="x", expand=True)
-        ttk.Button(row2, text="打开报告", bootstyle="secondary-outline",
-                   command=self._open_report).pack(side="left", fill="x", expand=True)
-        acts.add_full(row2)
-        row3 = ttk.Frame(acts)
-        ttk.Button(row3, text="删除工程文件", bootstyle="danger-outline",
-                   command=self._delete).pack(side="left", fill="x", expand=True)
-        acts.add_full(row3)
+        acts.add_full(common.action_row(acts, [
+            ("安装/覆盖", "info", self._install),
+            ("卸载", "secondary-outline", self._uninstall),
+        ]))
+        acts.add_full(common.action_row(acts, [
+            ("设为引擎当前", "success-outline", self._use_in_engine),
+            ("打开报告", "secondary-outline", self._open_report),
+        ]))
+        acts.add_full(common.action_row(acts, [
+            ("删除工程文件", "danger-outline", self._delete),
+        ]))
 
-        self.var_detail = tk.StringVar(value="选中一个宏看详情")
-        ttk.Label(right, textvariable=self.var_detail, style="Muted.TLabel",
-                  justify="left", wraplength=380).grid(row=1, column=0, sticky="ew", pady=6)
+        self._detail = common.InfoLabel(right, "选中一个宏看详情", wrap=380)
+        self._detail.grid(row=1, column=0, sticky="ew", pady=6)
 
-        report_box = ttk.Labelframe(right, text=" 生成报告 ", padding=6)
-        report_box.grid(row=2, column=0, sticky="nsew")
-        report_box.rowconfigure(0, weight=1)
-        report_box.columnconfigure(0, weight=1)
-        self.report_text = tk.Text(report_box, wrap="word", bd=0, height=12,
+        box = ttk.Labelframe(right, text=" 生成报告 ", padding=6)
+        box.grid(row=2, column=0, sticky="nsew")
+        box.rowconfigure(0, weight=1)
+        box.columnconfigure(0, weight=1)
+        self.report_text = tk.Text(box, wrap="word", bd=0, height=12,
                                    font=(theme.UI_FONT, 9),
                                    background=self.app.style.colors.inputbg,
                                    foreground=self.app.style.colors.fg)
         self.report_text.grid(row=0, column=0, sticky="nsew")
-        rscroll = ttk.Scrollbar(report_box, orient="vertical", command=self.report_text.yview)
+        rscroll = ttk.Scrollbar(box, orient="vertical", command=self.report_text.yview)
         rscroll.grid(row=0, column=1, sticky="ns")
         self.report_text.configure(yscrollcommand=rscroll.set, state="disabled")
 
@@ -104,39 +97,38 @@ class LibraryTab(ttk.Frame):
         selected = self._selected_name()
         self.tree.delete(*self.tree.get_children())
         self._by_name.clear()
-
         for record in self._records:
-            if not record.valid:
-                state = "文件损坏"
-            elif record.installed and record.stale:
-                state = "已装(旧)"
-            elif record.installed:
-                state = "已安装"
-            else:
-                state = "未安装"
-            self.tree.insert("", "end", iid=record.name, values=(
-                record.name,
-                f"{record.rpm:g}" if record.rpm else "—",
-                record.segments or "—",
-                record.blocks or "—",
-                f"{record.scale_x:g}/{record.scale_y:g}" if record.scale_x else "—",
-                engine_mod.vk_name(record.trigger_vk),
-                state,
-            ))
+            self.tree.insert("", "end", iid=record.name,
+                             values=self._row_values(record))
             self._by_name[record.name] = record
 
         self.var_count.set(f"共 {len(self._records)} 个 · 已装 "
                            f"{sum(1 for r in self._records if r.installed)} 个")
-        if selected and selected in self._by_name:
-            self.tree.selection_set(selected)
-            self._on_select()
-        elif self._records:
-            first = self._records[0].name
-            self.tree.selection_set(first)
+        target = selected if selected in self._by_name else (
+            self._records[0].name if self._records else None)
+        if target:
+            self.tree.selection_set(target)
             self._on_select()
         else:
             self._set_report("")
-            self.var_detail.set("还没有生成过宏。去「制作宏」页生成第一个。")
+            self._detail.set("还没有生成过宏。去「制作宏」页生成第一个。")
+
+    @staticmethod
+    def _row_values(record) -> tuple:
+        if not record.valid:
+            state = "文件损坏"
+        elif record.installed and record.stale:
+            state = "已装(旧)"
+        elif record.installed:
+            state = "已安装"
+        else:
+            state = "未安装"
+        return (record.name,
+                f"{record.rpm:g}" if record.rpm else "—",
+                record.segments or "—",
+                record.blocks or "—",
+                f"{record.scale_x:g}/{record.scale_y:g}" if record.scale_x else "—",
+                common.vk_text(record.trigger_vk), state)
 
     def _selected_name(self):
         selection = self.tree.selection()
@@ -152,13 +144,11 @@ class LibraryTab(ttk.Frame):
             return
         parts = [f"射速 {record.rpm:g} 发/分", f"{record.blocks} 段 × {record.segments} 分段",
                  f"缩放 {record.scale_x:g}/{record.scale_y:g}"]
-        if record.image:
-            parts.append(f"源图 {record.image}")
-        if record.created:
-            parts.append(f"生成于 {record.created}")
-        if record.installed_path:
-            parts.append(f"安装位置 {record.installed_path}")
-        self.var_detail.set(" · ".join(parts))
+        for label, value in (("源图", record.image), ("生成于", record.created),
+                             ("安装位置", record.installed_path)):
+            if value:
+                parts.append(f"{label} {value}")
+        self._detail.set(" · ".join(parts))
         self._set_report(self.app.library.read_report(record.name))
 
     def _set_report(self, text: str) -> None:
@@ -168,14 +158,14 @@ class LibraryTab(ttk.Frame):
         self.report_text.configure(state="disabled")
 
     # ------------------------------------------------------------ 动作
-    def _require_selection(self):
+    def _require(self):
         record = self._selected()
         if record is None:
             self.app.log("先在列表里选一个宏", "warn")
         return record
 
     def _install(self) -> None:
-        record = self._require_selection()
+        record = self._require()
         if record is None:
             return
         root = self.app.qi_root
@@ -197,7 +187,7 @@ class LibraryTab(ttk.Frame):
             self.app.log(f"安装失败: {exc}", "error")
 
     def _uninstall(self) -> None:
-        record = self._require_selection()
+        record = self._require()
         if record is None:
             return
         if not record.installed:
@@ -215,7 +205,7 @@ class LibraryTab(ttk.Frame):
             self.app.log(f"卸载失败: {exc}", "error")
 
     def _delete(self) -> None:
-        record = self._require_selection()
+        record = self._require()
         if record is None:
             return
         from tkinter import messagebox
@@ -229,7 +219,7 @@ class LibraryTab(ttk.Frame):
         self.app.refresh_after_change()
 
     def _use_in_engine(self) -> None:
-        record = self._require_selection()
+        record = self._require()
         if record is None:
             return
         self.app.tab_engine.select_macro(record.name)
@@ -237,22 +227,11 @@ class LibraryTab(ttk.Frame):
         self.app.log(f"引擎已选用 {record.name}")
 
     def _open_report(self) -> None:
-        record = self._require_selection()
-        if record is None:
-            return
-        if os.path.isfile(record.report_path):
-            os.startfile(record.report_path)  # noqa: S606
-        else:
+        record = self._require()
+        if record is not None and not common.open_file(record.report_path):
             self.app.log("没有报告文件", "warn")
 
     def _open_out_dir(self) -> None:
         directory = self.app.cfg.resolved_out_dir()
         os.makedirs(directory, exist_ok=True)
-        quickinput.open_folder(directory)
-
-    def _open_qi_dir(self) -> None:
-        root = self.app.qi_root
-        if root:
-            quickinput.open_folder(root)
-        else:
-            self.app.log("没找到 QuickInput 目录", "warn")
+        common.open_folder(directory)

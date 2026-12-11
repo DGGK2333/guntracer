@@ -125,7 +125,7 @@ def main() -> int:
         # 再装一次，应该产生备份
         make._generate(True)
         app.update()
-        from guntracer import paths as gt_paths
+        from guntracer import config as gt_paths
         backups = [f for f in os.listdir(gt_paths.backup_dir()) if f.startswith("t_ar57")]
         check(len(backups) >= 1, "覆盖安装没有产生备份")
 
@@ -179,7 +179,7 @@ def main() -> int:
         st._save()
         app.update()
         check(app.cfg.quickinput_dir == qi_root, "设置没有保存 QuickInput 目录")
-        check("目录有效" in st.var_qi_state.get(), f"目录状态判断错误: {st.var_qi_state.get()!r}")
+        check("目录有效" in st._qi_state.get(), f"目录状态判断错误: {st._qi_state.get()!r}")
 
         # ---------- 人工修正 ----------
         print("\n[8] 人工修正弹孔")

@@ -203,13 +203,62 @@ guntracer-gui/
 ## 测试
 
 ```bash
-python tests/test_parity_with_qi.py   # 与原脚本逐字节比对（需要原脚本与实测图）
-python tests/test_gui_smoke.py        # 端到端：检测→生成→安装→宏库→引擎→设置→批量
-python tests/test_engine_live.py      # 引擎实跑：真按键触发，量射速与停止
-python tests/test_layout.py           # 版式：无溢出、无塌陷、最小窗口
+python tests/run_all.py          # 全部（8 套）
+python tests/run_all.py fast     # 跳过依赖原脚本与实测图的慢速套件
 ```
 
-`test_parity_with_qi.py` 里的图片路径指向原作者机器，换环境时改 `SRC` 常量即可。
+| 套件 | 内容 |
+|---|---|
+| `test_properties` | 31 条性质：9 条对应真实修过的 bug（`BUG-xx`），22 条是算法硬约束（`INV-xx`） |
+| `test_detect_equivalence` | 检测逐位等价：33 张图 × 3 模式，坐标差必须为 0 |
+| `test_dp_equivalence` | 分段 DP 逐位等价：24803 例（系统枚举 + 随机 + 稀疏表） |
+| `test_macro_equivalence` | 宏级逐字节等价：27 张图 × 6 个射速 |
+| `test_parity_with_qi` | 与原作者 `qi_macro.py` 现场对跑，27 张图 0 差异 |
+| `test_gui_smoke` | 端到端 44 条断言（检测→生成→安装→宏库→引擎→设置→人工修正→批量） |
+| `test_layout` | 版式 19 条：两个窗口尺寸下无溢出、无塌陷 |
+| `test_engine_live` | 引擎实跑：真按键触发，量射速、验证松开即停 |
+
+后四套需要真实桌面会话。`test_detect_equivalence` / `test_dp_equivalence` /
+`test_macro_equivalence` 需要先 `python tools/make_ref.py` 生成基准实现。
+
+```bash
+python tools/make_ref.py     # 生成优化前的基准实现，供 A/B 与等价性测试
+python tools/ab_bench.py     # 交错 A/B 基准
+python tools/bench.py        # 各操作耗时
+python tools/deadcode.py     # 未被引用的符号
+```
+
+## 不变量
+
+[docs/不变量.md](docs/不变量.md) 列出每条硬约束，逐条给出证明或反例。
+其中 4 条是**做性能优化时真被写崩过**、用测试抓回来的，分别是：
+DP 遍历顺序影响段序、`bincount` 累加顺序改变质心、距离代数展开改判簇归属、
+页签名撞 tkinter 内部属性。还有一条是移植代码里继承下来的真 bug：
+小缩放下可达表范围不够，导致本可拆分的计数报「无解」，已修。
+
+## 性能
+
+相对优化前的基线（`0e333c9`），同进程交错取样，取各轮最小值：
+
+| 操作 | 基线 | 现在 | |
+|---|---|---|---|
+| 单张检测 | 14.2 ms | 2.45 ms | **5.8x** |
+| 端到端生成 | 17.1 ms | 3.85 ms | **4.4x** |
+| 批量 27 张（含落盘） | 466 ms | 89.6 ms | **5.2x** |
+| 画布拖动一帧 | 5.60 ms | 0.06 ms | **92x** |
+
+单张延迟的绝对下限是「解码 + 检测」本身（约 2.2 ms），100x 在单张路径上不可达；
+画布拖动因为消除了每帧重建缩放位图，才真正到 100x 量级。
+批量走线程池而不是进程池：单张只要 4 ms，进程池的 spawn/pickling 反而更慢（实测 217→237 ms），
+而检测重活在 OpenCV/NumPy 里会释放 GIL，4 线程实测 89 ms。
+
+**关于「代码量减半」**：从 4211 行到 4251 行，没有减半，加了 40 行。
+死代码只有 22 行、注释只占 8%，没有可白拿的空间。真正做过的是把四个页签里
+逐行重复的控件搭建、数字解析、目录打开收敛进 `ui/common.py`，并删掉全部未引用符号；
+此后每减一行都要删功能。要真减半，必须从下面四刀里选（括号内为可省行数）：
+内置引擎（≈400，但「使用」就只剩 QuickInput）、宏库元数据（≈190，列表失去射速/源图/时间）、
+黑孔检测（≈70）、批量（≈60）。这四刀砍完约 2100 行，正好一半。
+
 
 ---
 

@@ -8,7 +8,8 @@ from typing import Optional
 
 import ttkbootstrap as ttk
 
-from .. import __version__, paths, quickinput
+from .. import __version__, quickinput
+from .. import config as paths
 from ..config import Config
 from ..library import Library
 from . import tabs_engine, tabs_library, tabs_make, tabs_settings, theme
@@ -106,9 +107,6 @@ class App(ttk.Window):
             self.log_text.delete("1.0", "100.0")
         self.log_text.see("end")
         self.log_text.configure(state="disabled")
-
-    def notify(self, message: str, level: str = "ok") -> None:
-        self.log(message, level)
 
     @property
     def qi_root(self) -> str:

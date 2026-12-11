@@ -239,11 +239,6 @@ class ImageCanvas(ttk.Frame):
     def get_points(self) -> List[Tuple[float, float]]:
         return [(p[0], p[1]) for p in self._points]
 
-    def clear_points(self) -> None:
-        self._points = []
-        self.redraw()
-        self._notify()
-
     # ---- 视图 ----
     def fit(self) -> None:
         self.canvas.update_idletasks()

@@ -134,22 +134,55 @@ def split_count(c: int, n: int, table: Dict[int, int]) -> List[Tuple[int, int]]:
         return [(0, 0)] * n
 
     target = A / float(n)
-    cap = min(A, int(math.ceil(target * 2)) + 2)
-    cands = [k for k in table if k <= cap]
-    cands.sort()
-    if not cands:
-        raise RuntimeError(f"计数 {c} 无可行候选")
+    narrow = min(A, int(math.ceil(target * 2)) + 2)
 
+    # 先在「窄候选」（每段不超过约 2 倍均值）里求解，段值会比较均衡。
+    # 缩放 >1 时可达计数是稀疏的（int(p×2.263) = 0,2,4,6,9…），窄候选里可能凑不出目标，
+    # 而放宽到全部可达计数就凑得出——只是某一段会偏大。宁可给一条不均衡但正确的弹道，
+    # 也不该让整个宏生成失败。
+    counts = None
+    for cap in (narrow, A):
+        cands = sorted(k for k in table if k <= cap)
+        if not cands:
+            continue
+        counts = _dp_counts(A, n, cands, target)
+        if counts is not None:
+            break
+    if counts is None:
+        raise RuntimeError(
+            f"计数 {c} 拆 {n} 段无解：缩放 {_scale_of(table)} 下可达位移是稀疏的，"
+            f"{n} 个可达值凑不出 {A}。调大段数，或把灵敏度/缩放改成更细的档位")
+    parts = [(sign * k, sign * table[k]) for k in counts]
+    return order_linear(parts, sign * c / float(n))
+
+
+def _table_upto(scale: float, max_count: int) -> int:
+    """可达表要生成到「能表示出 max_count」为止。
+
+    原来传的是 ``max_count + 8``，那是把 upto 当成计数上界用的——对缩放 ≥1 恰好够，
+    但缩放 <1 时 ``int(p×scale)`` 增长更慢，表的最大计数只有 ``int((max_count+9)×scale)``。
+    缩放 0.385、需要 97 计数、拆 2 段时，表顶只到 40，两个可达值凑不满 97，
+    整条宏生成失败——而实际上 97 是能凑出来的，只是表里没给。
+    这里按缩放反推需要的 p 上界，问题整类消失。
+    """
+    if scale <= 0:
+        return max_count + 2
+    return int(math.ceil(max_count / scale)) + 2
+
+
+def _scale_of(table: Dict[int, int]) -> str:
+    """从可达表反推缩放（表里 count->p，取 p 最大那项的比值）。"""
+    try:
+        count, p = max(((c, q) for c, q in table.items() if q > 0), key=lambda kv: kv[1])
+        return f"≈{count / p:.3f}"
+    except (ValueError, ZeroDivisionError):
+        return "?"
+
+
+def _dp_counts(A: int, n: int, cands: List[int], target: float) -> Optional[List[int]]:
+    """定长数组 DP：用 n 个候选值凑出 A，代价 Σ(k−target)²。无解返回 None。"""
     INF = float("inf")
     maxc = cands[-1]
-    # 代价查表用定长数组（去掉 dict 哈希），但**状态遍历顺序**必须复现原 dict 的插入顺序：
-    # order_linear 在代价打平时按输入顺序决胜，遍历顺序一变段序就跟着变。
-    # 所以额外维护一条有序活动表 order，新状态只在首次出现时追加——与原实现插入 dict 的时机相同。
-    #
-    # 内层不再「遍历全部候选再用两个 if 筛掉」，而是用二分直接定位可行区间：
-    #   ns = s+k <= A            → k <= A-s
-    #   A-ns <= left*maxc        → k >= A-s-left*maxc
-    # 可行区间内仍按 k 升序逐个尝试，被考虑到的转移序列与原实现逐项相同。
     dp = [INF] * (A + 1)
     dp[0] = 0.0
     order = [0]
@@ -165,8 +198,6 @@ def split_count(c: int, n: int, table: Dict[int, int]) -> List[Tuple[int, int]]:
         for s in order:
             hi = bisect_right(cands, A - s)
             lo = bisect_left(cands, A - s - span)
-            if lo >= hi:
-                continue
             for idx in range(lo, hi):
                 k = cands[idx]
                 ns = s + k
@@ -178,23 +209,20 @@ def split_count(c: int, n: int, table: Dict[int, int]) -> List[Tuple[int, int]]:
                     par[ns] = s
                     pk[ns] = k
         if not next_order:
-            raise RuntimeError(f"计数 {c} 拆 {n} 段无解（候选上限 {cap}）")
+            return None
         dp, order = ndp, next_order
         back_sum.append(par)
         back_k.append(pk)
 
     if dp[A] == INF:
-        raise RuntimeError(f"计数 {c} 拆 {n} 段凑不齐")
-
+        return None
     counts: List[int] = []
     s = A
     for i in range(n - 1, -1, -1):
         counts.append(back_k[i][s])
         s = back_sum[i][s]
     counts.reverse()
-
-    parts = [(sign * k, sign * table[k]) for k in counts]
-    return order_linear(parts, sign * c / float(n))
+    return counts
 
 
 def order_linear(parts: List[Tuple[int, int]], ideal: float) -> List[Tuple[int, int]]:
@@ -305,8 +333,8 @@ def build_macro(
         real_min = wait_total / n_wait / speed
         notes.append(f"单次等待 {real_min:.1f}ms 低于下限 {min_wait}ms（段数已钳到 {segments}）")
 
-    tx = attainable(scale_x, max([abs(v) for v in cx] + [0]) + 8)
-    ty = attainable(scale_y, max([abs(v) for v in cy] + [0]) + 8)
+    tx = attainable(scale_x, _table_upto(scale_x, max([abs(v) for v in cx] + [0])))
+    ty = attainable(scale_y, _table_upto(scale_y, max([abs(v) for v in cy] + [0])))
 
     macro = copy.deepcopy(TEMPLATE)
     macro["name"] = name

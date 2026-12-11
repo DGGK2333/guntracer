@@ -36,9 +36,6 @@ class Dot:
     area: int = 0
     score: float = 0.0
 
-    def as_tuple(self) -> Tuple[float, float, float, int]:
-        return (self.x, self.y, self.r, self.area)
-
 
 @dataclass
 class Detection:

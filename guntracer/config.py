@@ -3,10 +3,54 @@
 
 import json
 import os
+import sys
 from dataclasses import dataclass, field, asdict
 from typing import List
 
-from . import paths
+
+# ---------------------------------------------------------------- 路径
+# 与「配置/数据放哪」相关的逻辑都在这个文件里：源码运行和 PyInstaller 单文件
+# exe 都要能找到用户数据目录，冻结后程序目录通常不可写，所以一律走 %APPDATA%。
+
+APP_NAME = "GunTracer"
+
+
+
+def app_dir() -> str:
+    """用户数据目录：%APPDATA%\\GunTracer（冻结后程序目录通常不可写）。"""
+    root = os.environ.get("APPDATA") or os.path.expanduser("~")
+    path = os.path.join(root, APP_NAME)
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _sub(name: str) -> str:
+    path = os.path.join(app_dir(), name)
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def macros_dir() -> str:
+    """本工具生成的宏工程目录（不含安装到 QuickInput 的副本）。"""
+    return _sub("macros")
+
+
+def backup_dir() -> str:
+    """安装到 QuickInput 前对同名旧宏的自动备份。"""
+    return _sub("backup")
+
+
+def config_path() -> str:
+    return os.path.join(app_dir(), "config.json")
+
+
+def library_path() -> str:
+    return os.path.join(app_dir(), "library.json")
+
+
+def resolve_out_dir(cfg_dir: str) -> str:
+    return cfg_dir or macros_dir()
+
 
 DEFAULT_SCALE_X = 1.7
 DEFAULT_SCALE_Y = 0.7
@@ -37,7 +81,7 @@ class Config:
 
     # ---- 派生 ----
     def resolved_out_dir(self) -> str:
-        return self.out_dir or paths.macros_dir()
+        return self.out_dir or macros_dir()
 
     def remember_image(self, path: str, limit: int = 12) -> None:
         path = os.path.abspath(path)
@@ -48,7 +92,7 @@ class Config:
     # ---- 存取 ----
     @classmethod
     def load(cls, path: str = None) -> "Config":
-        path = path or paths.config_path()
+        path = path or config_path()
         cfg = cls()
         try:
             with open(path, encoding="utf-8") as f:
@@ -78,7 +122,7 @@ class Config:
         return cfg
 
     def save(self, path: str = None) -> None:
-        path = path or paths.config_path()
+        path = path or config_path()
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8", newline="\n") as f:
             json.dump(asdict(self), f, ensure_ascii=False, indent=2)

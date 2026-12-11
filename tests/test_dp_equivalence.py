@@ -78,14 +78,33 @@ def both(c, n, table):
     try:
         ref = split_count_reference(c, n, table)
         ref_err = None
-    except RuntimeError as exc:
-        ref, ref_err = None, str(exc)
+    except RuntimeError:
+        ref, ref_err = None, True
     try:
         new = M.split_count(c, n, table)
         new_err = None
-    except RuntimeError as exc:
-        new, new_err = None, str(exc)
+    except RuntimeError:
+        new, new_err = None, True
     return (ref, ref_err), (new, new_err)
+
+
+def check_case(c, n, table, scale_label: str):
+    """返回不一致说明，或 None。
+
+    容忍一种差异：新实现在「放宽候选上限」后能解出旧实现解不出的情况（这是修好的 bug）；
+    但此时新结果必须自洽（段数、求和、每个值都是该计数的规范值）。
+    """
+    (ref, ref_err), (new, new_err) = both(c, n, table)
+    if ref_err and not new_err:
+        if len(new) != n or sum(p[0] for p in new) != c:
+            return f"{scale_label} c={c} n={n}: 新解不自洽 {new!r}"
+        for count, value in new:
+            if count and table.get(abs(count)) != abs(value):
+                return f"{scale_label} c={c} n={n}: 段值 {value} 非规范 {new!r}"
+        return None
+    if (ref, ref_err) != (new, new_err):
+        return f"{scale_label} c={c} n={n}: ref={ref!r}/{ref_err} new={new!r}/{new_err}"
+    return None
 
 
 def main() -> int:
@@ -97,10 +116,10 @@ def main() -> int:
         scale = si / 10.0
         table = M.attainable(scale, 400)
         for c, n in itertools.product(range(0, 151), range(2, 9)):
-            (ref, rerr), (new, nerr) = both(c, n, table)
             checked += 1
-            if (ref, rerr) != (new, nerr):
-                fails.append(f"scale={scale} c={c} n={n}: ref={ref!r}/{rerr} new={new!r}/{nerr}")
+            problem = check_case(c, n, table, f"scale={scale}")
+            if problem:
+                fails.append(problem)
 
     # 2 · 负计数 + 极端缩放 + 稀疏可达表
     rnd = random.Random(20261211)
@@ -109,20 +128,20 @@ def main() -> int:
         c = rnd.randint(-500, 500)
         n = rnd.randint(2, 8)
         table = M.attainable(scale, max(abs(c) + 8, 24))
-        (ref, rerr), (new, nerr) = both(c, n, table)
         checked += 1
-        if (ref, rerr) != (new, nerr):
-            fails.append(f"scale={scale:.4f} c={c} n={n}: ref={ref!r}/{rerr} new={new!r}/{nerr}")
+        problem = check_case(c, n, table, f"scale={scale:.4f}")
+        if problem:
+            fails.append(problem)
 
     # 3 · 无解路径也要一致（缩放 <1 时可达表会变稀疏）
     for scale in (0.11, 0.13, 0.17, 0.23):
         table = M.attainable(scale, 200)
         for c in range(0, 60):
             for n in (2, 3, 5):
-                (ref, rerr), (new, nerr) = both(c, n, table)
                 checked += 1
-                if (ref, rerr) != (new, nerr):
-                    fails.append(f"稀疏 scale={scale} c={c} n={n}: ref={ref!r}/{rerr} new={new!r}/{nerr}")
+                problem = check_case(c, n, table, f"稀疏 scale={scale}")
+                if problem:
+                    fails.append(problem)
 
     print(f"比对 {checked} 例 · 不一致 {len(fails)}")
     for f in fails[:10]:

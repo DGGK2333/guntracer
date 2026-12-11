@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
-from . import paths
+from . import config as paths
 from .core.macro import macro_summary
 
 QUICKINPUT_EXE = "QuickInput.exe"
