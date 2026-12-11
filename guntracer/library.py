@@ -83,7 +83,18 @@ class Library:
             "created": time.strftime("%Y-%m-%d %H:%M:%S"),
             # 配方：引擎实时调参时按像素重算，才能和第一页重生成的结果完全一致
             "plan": gen.plan.as_dict() if gen.plan else None,
+            "gain": _gain_dict(gen.options.gain),
         }
+        self.save()
+
+    def gain_for(self, name: str) -> Optional[dict]:
+        """取回该宏上次调好的倍率（Y 倍率 / 比例锁定 / 比例 / X 倍率）。"""
+        data = (self._meta.get(name) or {}).get("gain")
+        return dict(data) if isinstance(data, dict) else None
+
+    def set_gain(self, name: str, gain: dict) -> None:
+        entry = self._meta.setdefault(name, {})
+        entry["gain"] = dict(gain)
         self.save()
 
     def plan_for(self, name: str):
@@ -176,6 +187,29 @@ class Library:
                 return f.read()
         except OSError:
             return ""
+
+
+def _gain_dict(gain) -> Optional[dict]:
+    if gain is None or gain.is_identity():
+        return None
+    return {"y": float(gain.y_factor), "x": float(gain.x_factor),
+            "lock": bool(gain.lock),
+            "ratio": float(gain.ratio) if gain.ratio else None}
+
+
+def gain_from_dict(data: Optional[dict]):
+    """dict -> Gain；缺字段时按「不缩放」处理。"""
+    from .core.gain import Gain
+
+    if not data:
+        return Gain()
+    try:
+        return Gain(y_factor=float(data.get("y", 1.0)),
+                    x_factor=float(data.get("x", 1.0)),
+                    lock=bool(data.get("lock", False)),
+                    ratio=float(data["ratio"]) if data.get("ratio") else None)
+    except (TypeError, ValueError):
+        return Gain()
 
 
 def _digest(path: str) -> str:

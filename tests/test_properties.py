@@ -393,6 +393,55 @@ def _():
     assert eng.exact is False
 
 
+@prop("INV-32 每个宏各自记住自己的倍率，切换时互不串味")
+def _():
+    from guntracer.library import Library, gain_from_dict
+
+    tmp = tempfile.mkdtemp(prefix="gainlib_")
+    try:
+        lib = Library(store_path=os.path.join(tmp, "lib.json"), out_dir=tmp)
+        akm = pipeline.generate([EXAMPLE], pipeline.Options(
+            rpm=600, name="akm", scale_x=1.0, scale_y=1.0,
+            gain=pipeline.Gain(y_factor=0.668, lock=True, ratio=2.475)))
+        ar57 = pipeline.generate([EXAMPLE], pipeline.Options(
+            rpm=900, name="ar57", scale_x=1.0, scale_y=1.0,
+            gain=pipeline.Gain(y_factor=1.2, lock=True, ratio=1.0)))
+        plain = pipeline.generate([EXAMPLE], pipeline.Options(rpm=700, name="plain"))
+        lib.record_generation(akm)
+        lib.record_generation(ar57)
+        lib.record_generation(plain)
+
+        assert gain_from_dict(lib.gain_for("akm")).y_factor == 0.668
+        assert gain_from_dict(lib.gain_for("ar57")).y_factor == 1.2
+        assert gain_from_dict(lib.gain_for("plain")).is_identity()
+
+        # 重新打开库（模拟重启软件）后仍然记得
+        again = Library(store_path=os.path.join(tmp, "lib.json"), out_dir=tmp)
+        assert gain_from_dict(again.gain_for("akm")).ratio == 2.475
+        assert gain_from_dict(again.gain_for("ar57")).y_factor == 1.2
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@prop("INV-33 宏自带倍率与它的像素配方必须同时可用于精确重算")
+def _():
+    from guntracer.library import Library, gain_from_dict
+
+    tmp = tempfile.mkdtemp(prefix="gainplan_")
+    try:
+        lib = Library(store_path=os.path.join(tmp, "lib.json"), out_dir=tmp)
+        gen = pipeline.generate([EXAMPLE], pipeline.Options(rpm=850, name="both"))
+        lib.record_generation(gen)
+        assert lib.plan_for("both") is not None, "配方丢了"
+        assert gain_from_dict(lib.gain_for("both")).is_identity()
+        # 记一次新的倍率后，配方仍在
+        lib.set_gain("both", {"y": 0.75, "x": 1.0, "lock": True, "ratio": 2.2})
+        assert lib.plan_for("both") is not None
+        assert gain_from_dict(lib.gain_for("both")).y_factor == 0.75
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 @prop("INV-01 时间轴零误差：W/speed 精确等于 60000/rpm")
 def _():
     r = rng(1)

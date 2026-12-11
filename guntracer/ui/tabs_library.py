@@ -14,7 +14,8 @@ from .widgets import Card
 
 COLUMNS = (("name", "宏名", 190, "w"), ("rpm", "射速", 70, "center"),
            ("seg", "每发分段", 80, "center"), ("blocks", "补偿段", 70, "center"),
-           ("scale", "缩放 X/Y", 100, "center"), ("key", "触发键", 90, "center"),
+           ("scale", "缩放 X/Y", 100, "center"), ("gain", "倍率", 110, "center"),
+           ("key", "触发键", 90, "center"),
            ("state", "状态", 110, "center"))
 
 
@@ -114,8 +115,7 @@ class LibraryTab(ttk.Frame):
             self._set_report("")
             self._detail.set("还没有生成过宏。去「制作宏」页生成第一个。")
 
-    @staticmethod
-    def _row_values(record) -> tuple:
+    def _row_values(self, record) -> tuple:
         if not record.valid:
             state = "文件损坏"
         elif record.installed and record.stale:
@@ -129,7 +129,19 @@ class LibraryTab(ttk.Frame):
                 record.segments or "—",
                 record.blocks or "—",
                 f"{record.scale_x:g}/{record.scale_y:g}" if record.scale_x else "—",
+                self._gain_text(record.name),
                 common.vk_text(record.trigger_vk), state)
+
+    def _gain_text(self, name: str) -> str:
+        """该宏自带的手感倍率。有锁定比例就一并显示。"""
+        from ..library import gain_from_dict
+
+        gain = gain_from_dict(self.app.library.gain_for(name))
+        if gain.is_identity():
+            return "—"
+        if gain.lock and gain.ratio:
+            return f"Y×{gain.y_factor:g} 锁{gain.ratio:g}"
+        return f"X×{gain.x_factor:g} Y×{gain.y_factor:g}"
 
     def _selected_name(self):
         selection = self.tree.selection()

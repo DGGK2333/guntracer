@@ -26,6 +26,7 @@ class EngineTab(ttk.Frame):
         self.var_ratio = tk.StringVar(
             value=f"{app.cfg.gain_ratio:g}" if app.cfg.gain_ratio else "")
         self._gain_job = None
+        self._loading_gain = False
         self._names: List[str] = []
         self._benchmarking = False
         self._poll_job = None
@@ -46,7 +47,8 @@ class EngineTab(ttk.Frame):
         self.var_macro = tk.StringVar(value="")
         self.macro_box = ttk.Combobox(card_macro, textvariable=self.var_macro,
                                       state="readonly", values=[])
-        self.macro_box.bind("<<ComboboxSelected>>", lambda _e: self._on_macro_change())
+        self.macro_box.bind("<<ComboboxSelected>>",
+                            lambda _e: self._on_macro_change(auto_switch=True))
         card_macro.add("宏", self.macro_box)
 
         self.var_macro_info = tk.StringVar(value="没有选中宏")
@@ -202,6 +204,12 @@ class EngineTab(ttk.Frame):
     def _apply_gain_live(self) -> None:
         self._gain_job = None
         self._sync_gain()
+        if self._loading_gain:
+            return
+        # 无论引擎是否在跑，都把倍率记到当前宏名下——下次选中自动带回
+        name = self.var_macro.get()
+        if name:
+            self._save_macro_gain(name)
         engine = self.app.engine
         if engine is None or not engine.running:
             return
@@ -254,11 +262,41 @@ class EngineTab(ttk.Frame):
                 return record
         return None
 
-    def _on_macro_change(self) -> None:
+    def _load_macro_gain(self, name: str) -> None:
+        """把该宏上次调好的倍率读进界面（不触发回写）。"""
+        from ..library import gain_from_dict
+
+        gain = gain_from_dict(self.app.library.gain_for(name))
+        self._loading_gain = True
+        try:
+            self.var_gain_y.set(f"{gain.y_factor:g}")
+            self.var_gain_x.set(f"{gain.x_factor:g}")
+            self.var_lock.set(bool(gain.lock))
+            self.var_ratio.set(f"{gain.ratio:g}" if gain.ratio else "")
+        finally:
+            self._loading_gain = False
+
+    def _save_macro_gain(self, name: str) -> None:
+        """把当前倍率记到该宏名下，下次选中自动带回来。"""
+        gain = self._gain()
+        self.app.library.set_gain(name, {
+            "y": gain.y_factor, "x": gain.x_factor,
+            "lock": bool(gain.lock),
+            "ratio": gain.ratio if gain.ratio else None,
+        })
+
+    def _on_macro_change(self, auto_switch: bool = False) -> None:
+        """auto_switch=True 才代表用户主动换了宏；刷新列表时不动正在跑的引擎。"""
         record = self._selected_record()
         if record is None:
             self.var_macro_info.set("没有选中宏：先去「宏库」或「制作宏」弄一个")
             return
+        self._load_macro_gain(record.name)
+        # 运行中换宏：直接用新宏（及其自带倍率）重启，不用手动停再启
+        if auto_switch and self.app.engine is not None and self.app.engine.running:
+            self.app.log(f"切换到 {record.name}，重启引擎")
+            self._stop()
+            self._start()
         self.var_macro_info.set(
             f"{record.rpm:g} 发/分 · {record.blocks} 段 × {record.segments} 分段 · "
             f"缩放 {record.scale_x:g}/{record.scale_y:g} · 宏内触发键 "
@@ -332,6 +370,7 @@ class EngineTab(ttk.Frame):
 
     def _on_lock_toggle(self) -> None:
         """只在这里自动填比例——不然用户清空重填会被立刻覆盖。"""
+        self._schedule_gain_apply()
         if self.var_lock.get() and not self.var_ratio.get().strip():
             base_x = common.num(self.var_sx, 1.0)
             base_y = common.num(self.var_sy, 1.0)

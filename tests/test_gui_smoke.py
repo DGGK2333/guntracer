@@ -151,7 +151,7 @@ def main() -> int:
         check("t_ar57" in rows, "生成的宏没进列表")
         values = tree.item("t_ar57", "values")
         check(str(values[1]) == "900", f"射速列不对: {values}")
-        check("已安装" in str(values[6]), f"状态列应显示已安装: {values}")
+        check("已安装" in str(values[7]), f"状态列应显示已安装: {values}")
         app.tab_library._set_report(app.library.read_report("t_ar57"))
         app.update()
         body = app.tab_library.report_text.get("1.0", "end")
@@ -209,6 +209,30 @@ def main() -> int:
         check(app.engine.exact is True, "该宏带像素配方，调参为精确模式")
         eng._stop()
         app.update()
+
+        # ---------- 每个宏记住自己的倍率 ----------
+        print("\n[6c] 宏自带倍率：切换互不串味")
+        app.notebook.select(app.tab_engine)
+        eng.refresh()
+        eng.select_macro("t_ar57")
+        app.update()
+        eng.var_gain_y.set("0.7")
+        eng.var_lock.set(True)
+        eng._on_lock_toggle()
+        eng._apply_gain_live()
+        app.update()
+        saved = app.library.gain_for("t_ar57")
+        check(saved is not None and abs(saved["y"] - 0.7) < 1e-9,
+              f"改倍率后写进该宏: {saved}")
+        eng.var_gain_y.set("1.3")
+        eng._apply_gain_live()
+        eng.select_macro("t_onboard")
+        app.update()
+        check(eng.var_gain_y.get() != "1.3", "切到另一把枪不带过来别枪的倍率")
+        eng.select_macro("t_ar57")
+        app.update()
+        check(abs(float(eng.var_gain_y.get()) - 1.3) < 1e-6,
+              f"切回原枪自动恢复: {eng.var_gain_y.get()}")
 
         # ---------- 设置页 ----------
         print("\n[7] 设置页")
