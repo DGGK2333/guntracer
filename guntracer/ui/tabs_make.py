@@ -17,7 +17,7 @@ from ..core import macro as M
 from ..core import pipeline
 from ..core.gain import Gain, presets as gain_presets
 from . import common, theme
-from .widgets import Card, ImageCanvas, ScrolledFrame
+from .widgets import Card, Collapsible, ImageCanvas, ScrolledFrame
 
 IMAGE_TYPES = [("图片", "*.png *.jpg *.jpeg *.bmp *.webp"), ("所有文件", "*.*")]
 MODE_LABELS = {"auto": "绿点（自动回退黑孔）", "green": "绿点标记", "blackhat": "黑孔靶纸"}
@@ -33,6 +33,11 @@ class MakeTab(ttk.Frame):
         self.detection = None
         self._user_points: Optional[List[Tuple[float, float]]] = None
         self._name_touched = False
+        # 倍率相关变量在底栏构建前就要存在（参数卡的 trace 会引用）
+        self.var_gain_y = tk.StringVar(value="1.0")
+        self.var_gain_x = tk.StringVar(value="1.0")
+        self.var_lock = tk.BooleanVar(value=False)
+        self.var_ratio = tk.StringVar(value="")
 
         self.columnconfigure(1, weight=1)
         self.rowconfigure(0, weight=1)
@@ -45,6 +50,7 @@ class MakeTab(ttk.Frame):
 
         self._build_left(left.body)
         self._build_right(right)
+        self._build_actions()
         self._load_defaults()
 
     # ------------------------------------------------------------ 左栏
@@ -59,11 +65,11 @@ class MakeTab(ttk.Frame):
         ttk.Button(picker, text="选择…", width=7, bootstyle="secondary-outline",
                    command=self._choose_image).grid(row=0, column=1)
         card.add_full(picker)
-        ttk.Label(card, text="样本（多张同枪图按发次数值平均，压抖动）",
+        ttk.Label(card, text="样本（多张按发数平均，压抖动）",
                   style="Muted.TLabel").grid(row=card._row, column=0, columnspan=2,
                                              sticky="w", pady=(6, 2))
         card._row += 1
-        self.sample_list = tk.Listbox(card, height=3, activestyle="none", bd=0,
+        self.sample_list = tk.Listbox(card, height=2, activestyle="none", bd=0,
                                       highlightthickness=0, font=(theme.UI_FONT, 9))
         card.add_full(self.sample_list, pady=(0, 4))
         card.add_full(common.action_row(card, [
@@ -80,7 +86,7 @@ class MakeTab(ttk.Frame):
         common.build_form(card, [
             common.Field("模式", self.var_mode, "combo", values=list(MODE_LABELS.values())),
             common.Field("目标发数", self.var_expected, width=8,
-                         hint="0 = 自动。填了就按这个数收敛（多余的点按“最像假点”剔除）"),
+                         hint="0 = 自动；填了就按此数收敛"),
             common.Field("", self.var_prune, "check", hint="剔除贴得过近的疑似假点"),
         ])
         card.add_full(common.action_row(card, [
@@ -100,78 +106,41 @@ class MakeTab(ttk.Frame):
         self.var_min_wait = tk.StringVar(value="8.0")
         self.var_cap = tk.StringVar(value="8")
         common.build_form(card, [
-            common.Field("射速", self.var_rpm,
-                         hint="每分发射速。填错比任何参数都致命"),
+            common.Field("射速", self.var_rpm, hint="每分发射速，填错最致命"),
             common.Field("宏名", self.var_name, width=24, on_change=self._mark_name_touched),
             common.Field("段数", self.var_segments, "combo",
                          values=["自动"] + [str(i) for i in range(2, 9)],
-                         hint="每发拆成几次位移。射速越快段数越少"),
+                         hint="射速越快段数越少"),
         ])
-        common.build_form(card, [common.Field("基准X", self.var_sx, width=8),
-                                 common.Field("基准Y", self.var_sy, width=8)], two_col=True)
-        ttk.Label(card, text="基准 = 鼠标计数 / 像素。下面的倍率在此基础上放大或缩小",
-                  style="Muted.TLabel", wraplength=340, justify="left").grid(
-            row=card._row, column=0, columnspan=2, sticky="w", pady=(0, 4))
-        card._row += 1
 
-        # ---- 位移倍率 + X:Y 比例锁定 ----
-        self.var_gain_y = tk.StringVar(value="1.0")
-        self.var_gain_x = tk.StringVar(value="1.0")
-        self.var_lock = tk.BooleanVar(value=False)
-        self.var_ratio = tk.StringVar(value="")
-        common.build_form(card, [
-            common.Field("Y 倍率", self.var_gain_y, width=8,
-                         hint="0.7 = 缩到七成，1.3 = 放大三成"),
-            common.Field("X 倍率", self.var_gain_x, width=8,
-                         hint="比例锁定后由 Y 自动算，不用手动改"),
-        ], two_col=True)
-        lock_row = ttk.Frame(card)
-        ttk.Checkbutton(lock_row, text="比例锁定", variable=self.var_lock,
-                        bootstyle="round-toggle",
-                        command=self._on_lock_toggle).pack(side="left")
-        ttk.Label(lock_row, text="  X = Y ×").pack(side="left")
-        self._ratio_entry = ttk.Entry(lock_row, textvariable=self.var_ratio, width=8)
-        self._ratio_entry.pack(side="left", padx=(4, 4))
-        ttk.Label(lock_row, text="", style="Muted.TLabel").pack(side="left")
-        card.add_full(lock_row)
+        advanced = Collapsible(card, "高级：基准缩放 / 最小等待 / 段数上限")
+        card.add_full(advanced)
+        body = advanced.body
+        body.columnconfigure(0, weight=1)
+        body.columnconfigure(1, weight=1)
 
-        # 控件的 master 是 card（不在 holder 里），按 textvariable 直接找
-        self._x_gain_widgets = [
-            w for w in card.winfo_children()
-            if w.winfo_class() == "TEntry"
-            and str(w.cget("textvariable")) == str(self.var_gain_x)
-        ]
-        preset_row = ttk.Frame(card)
-        for text, gain in GAIN_PRESETS:
-            ttk.Button(preset_row, text=text, width=5, bootstyle="secondary-outline",
-                       command=lambda g=gain: self._apply_gain_preset(g)).pack(
-                side="left", padx=(0, 3))
-        card.add_full(preset_row)
+        def pair(left: common.Field, right: common.Field) -> None:
+            row = ttk.Frame(body)
+            row.pack(fill="x", pady=2)
+            ttk.Label(row, text=left.label, width=7, anchor="w").pack(side="left")
+            left.widget(row).pack(side="left", padx=(0, 10))
+            ttk.Label(row, text=right.label, width=7, anchor="w").pack(side="left")
+            right.widget(row).pack(side="left")
 
-        self._gain_info = common.InfoLabel(card, "", wrap=340)
-        card.add_full(self._gain_info)
-        common.build_form(card, [common.Field("最小等待", self.var_min_wait, width=8),
-                                 common.Field("段数上限", self.var_cap, width=8)], two_col=True)
+        pair(common.Field("基准X", self.var_sx, width=7),
+             common.Field("基准Y", self.var_sy, width=7))
+        pair(common.Field("最小等待", self.var_min_wait, width=7),
+             common.Field("段数上限", self.var_cap, width=7))
+        ttk.Label(body, text="基准 = 计数/像素；改了需重新生成",
+                  style="Muted.TLabel", wraplength=340, justify="left").pack(anchor="w")
 
-        card = Card(body, "4 · 生成")
+        card = Card(body, "4 · 预估")
         card.pack(fill="x")
         self.var_preview = tk.StringVar(value="选图并检测后显示时间轴预估")
         ttk.Label(card, textvariable=self.var_preview, style="Mono.TLabel",
                   wraplength=340, justify="left").grid(
-            row=card._row, column=0, columnspan=2, sticky="w", pady=(0, 8))
+            row=card._row, column=0, columnspan=2, sticky="w", pady=(0, 4))
         card._row += 1
-        card.add_full(common.action_row(card, [
-            ("生成并保存", "secondary", lambda: self._generate(False)),
-            ("生成并上机", "success", lambda: self._generate(True)),
-        ]))
-        ttk.Label(card, text="「上机」= 交给内置引擎，生成后立即能压枪，不需要 QuickInput",
-                  style="Muted.TLabel", wraplength=340, justify="left").grid(
-            row=card._row, column=0, columnspan=2, sticky="w", pady=(2, 4))
-        card._row += 1
-        card.add_full(common.action_row(card, [
-            ("生成并装进 QuickInput（可选）", "secondary-outline",
-             lambda: self._install_external()),
-        ]))
         card.add_full(common.action_row(card, [
             ("批量：按 JSON 清单整目录生成", "secondary-outline", self._batch_import),
         ]))
@@ -183,6 +152,45 @@ class MakeTab(ttk.Frame):
         for var in (self.var_gain_y, self.var_gain_x, self.var_ratio,
                     self.var_sx, self.var_sy):
             var.trace_add("write", lambda *_: self._update_gain_info())
+
+    def _build_actions(self) -> None:
+        """常驻底栏：倍率与生成按钮，任何窗口高度都在屏幕内。"""
+        bar = ttk.Frame(self, padding=(0, 6, 0, 0))
+        bar.grid(row=1, column=0, columnspan=2, sticky="ew")
+        bar.columnconfigure(5, weight=1)
+        bar.columnconfigure(8, weight=1)
+
+        ttk.Label(bar, text="Y 倍率").grid(row=0, column=0, sticky="w")
+        ttk.Entry(bar, textvariable=self.var_gain_y, width=6).grid(row=0, column=1, padx=(4, 10))
+        ttk.Checkbutton(bar, text="比例锁定", variable=self.var_lock, bootstyle="round-toggle",
+                        command=self._on_lock_toggle).grid(row=0, column=2, sticky="w")
+        ttk.Label(bar, text="X = Y ×").grid(row=0, column=3, padx=(8, 2))
+        self._ratio_entry = ttk.Entry(bar, textvariable=self.var_ratio, width=7)
+        self._ratio_entry.grid(row=0, column=4)
+        ttk.Label(bar, text="X 倍率").grid(row=0, column=6, sticky="w", padx=(10, 0))
+        self._x_gain_entry = ttk.Entry(bar, textvariable=self.var_gain_x, width=6)
+        self._x_gain_entry.grid(row=0, column=7, padx=(4, 0))
+        self._x_gain_widgets = [self._x_gain_entry]
+        for index, (text, gain) in enumerate(GAIN_PRESETS):
+            ttk.Button(bar, text=text, width=4, bootstyle="link",
+                       command=lambda g=gain: self._apply_gain_preset(g)).grid(
+                row=0, column=9 + index, padx=(2, 0))
+        bar.columnconfigure(9 + len(GAIN_PRESETS), weight=0)
+
+        self._gain_info = common.InfoLabel(bar, "", wrap=520)
+        self._gain_info.grid(row=1, column=0, columnspan=14, sticky="w", pady=(2, 2))
+
+        ttk.Button(bar, text="生成并上机", bootstyle="success",
+                   command=lambda: self._generate(True)).grid(
+            row=2, column=0, columnspan=5, sticky="ew", padx=(0, 6))
+        ttk.Button(bar, text="生成并保存", bootstyle="secondary",
+                   command=lambda: self._generate(False)).grid(
+            row=2, column=5, columnspan=5, sticky="ew", padx=(0, 6))
+        ttk.Button(bar, text="装进 QuickInput（可选）", bootstyle="secondary-outline",
+                   command=self._install_external).grid(
+            row=2, column=10, columnspan=5, sticky="ew")
+        ttk.Label(bar, text="「上机」= 立刻交给内置引擎，不需要任何第三方软件",
+                  style="Muted.TLabel").grid(row=3, column=0, columnspan=15, sticky="w")
 
     # ------------------------------------------------------------ 右栏
     def _build_right(self, parent) -> None:

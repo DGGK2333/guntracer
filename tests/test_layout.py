@@ -126,6 +126,42 @@ def audit_gain_lock(app, label):
     check(str(make._x_gain_widgets[0].cget("state")) == "normal", f"{label} 取消锁定后 X 可编辑")
 
 
+def audit_gain_visible(app, label):
+    """X/Y 倍率输入框必须无需滚动就在可视区内（曾被挤到窗口外，用户找不到）。"""
+    import tkinter as tk
+
+    import ttkbootstrap as ttk
+
+    app.notebook.select(app.tab_make)
+    app.update()
+    app.update_idletasks()
+    make = app.tab_make
+    bottom = app.winfo_rooty() + app.winfo_height()
+    for name, var in (("Y 倍率", make.var_gain_y), ("X 倍率", make.var_gain_x)):
+        hits = [w for w in walk(make, [])
+                if isinstance(w, ttk.Entry) and str(w.cget("textvariable")) == str(var)]
+        if not check(len(hits) >= 1, f"{label} 存在{name}输入框"):
+            continue
+        widget = hits[0]
+        visible = widget.winfo_ismapped() and widget.winfo_rooty() + widget.winfo_height() <= bottom
+        check(visible, f"{label} {name} 无需滚动即可见（y={widget.winfo_rooty()} 底={bottom}）")
+    for name, var in (("射速", make.var_rpm), ("比例", make.var_ratio)):
+        hits = [w for w in walk(make, [])
+                if isinstance(w, ttk.Entry) and str(w.cget("textvariable")) == str(var)]
+        if not hits:
+            continue
+        w = hits[0]
+        check(w.winfo_ismapped() and w.winfo_rooty() + w.winfo_height() <= bottom,
+              f"{label} {name} 无需滚动即可见")
+    # 生成按钮常驻底栏
+    for text in ("生成并上机", "生成并保存"):
+        btn = next((b for b in walk(make, [])
+                    if b.winfo_class() == "TButton" and str(b.cget("text")) == text), None)
+        if check(btn is not None, f"{label} 有「{text}」按钮"):
+            check(btn.winfo_rooty() + btn.winfo_height() <= bottom,
+                  f"{label}「{text}」在可视区内")
+
+
 def main() -> int:
     from guntracer.config import Config
     from guntracer.ui.app import App
@@ -156,6 +192,10 @@ def main() -> int:
 
         audit_rpm_entry(app, "射速键入")
         audit_gain_lock(app, "比例锁定")
+        for geometry_ in ("1280x880", "1080x720"):
+            app.geometry(geometry_)
+            app.update()
+            audit_gain_visible(app, geometry_)
 
         # 关键区域尺寸
         app.geometry("1080x720")

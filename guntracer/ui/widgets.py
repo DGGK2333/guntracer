@@ -99,6 +99,40 @@ class Card(ttk.Labelframe):
         return self
 
 
+# ---------------------------------------------------------------- 折叠区
+
+
+class Collapsible(ttk.Frame):
+    """可折叠分组。默认收起——把不常用的字段压到一层之下，常用控件才不会被挤出屏幕。"""
+
+    def __init__(self, master, title: str = "高级参数", expanded: bool = False):
+        super().__init__(master)
+        self._expanded = expanded
+        self._title = title
+        self._button = ttk.Button(self, bootstyle="link", command=self.toggle)
+        self._button.pack(anchor="w")
+        self.body = ttk.Frame(self)
+        if expanded:
+            self.body.pack(fill="x")
+        self._refresh()
+
+    def toggle(self) -> None:
+        self._expanded = not self._expanded
+        if self._expanded:
+            self.body.pack(fill="x")
+        else:
+            self.body.pack_forget()
+        self._refresh()
+
+    def expand(self) -> None:
+        if not self._expanded:
+            self.toggle()
+
+    def _refresh(self) -> None:
+        mark = "▾" if self._expanded else "▸"
+        self._button.configure(text=f"{mark} {self._title}")
+
+
 # ---------------------------------------------------------------- 状态灯
 
 
