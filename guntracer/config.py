@@ -48,8 +48,8 @@ def library_path() -> str:
     return os.path.join(app_dir(), "library.json")
 
 
-DEFAULT_SCALE_X = 1.7
-DEFAULT_SCALE_Y = 0.7
+DEFAULT_SCALE_X = 1.0
+DEFAULT_SCALE_Y = 1.0
 DEFAULT_MIN_WAIT = 8.0
 DEFAULT_MAX_SEGMENTS = 8
 
@@ -79,6 +79,7 @@ class Config:
     engine_only_in_window: bool = False
     install_backup: bool = True
     recent_images: List[str] = field(default_factory=list)
+    schema_version: int = 0           # 0 = 迁移前的旧配置
 
     # ---- 派生 ----
     def resolved_out_dir(self) -> str:
@@ -102,6 +103,18 @@ class Config:
             return cfg
         if not isinstance(raw, dict):
             return cfg
+        # 一次性迁移：旧版本默认基准缩放是 1.7 / 0.7，新版统一成 1.0 / 1.0。
+        # 只在「用户没动过这两个值」时迁移，改过的保持不动。
+        if int(raw.get("schema_version", 0) or 0) < 1:
+            try:
+                if abs(float(raw.get("scale_x", 1.7)) - 1.7) < 1e-9 and \
+                        abs(float(raw.get("scale_y", 0.7)) - 0.7) < 1e-9:
+                    raw["scale_x"] = 1.0
+                    raw["scale_y"] = 1.0
+                    raw["_migrated_scale"] = True
+            except (TypeError, ValueError):
+                pass
+            raw["schema_version"] = 1
         for key, value in raw.items():
             if not hasattr(cfg, key):
                 continue

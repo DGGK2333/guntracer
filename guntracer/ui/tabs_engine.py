@@ -332,16 +332,16 @@ class EngineTab(ttk.Frame):
     def _on_lock_toggle(self) -> None:
         """只在这里自动填比例——不然用户清空重填会被立刻覆盖。"""
         if self.var_lock.get() and not self.var_ratio.get().strip():
-            base_x = common.num(self.var_sx, 1.7)
-            base_y = common.num(self.var_sy, 0.7)
+            base_x = common.num(self.var_sx, 1.0)
+            base_y = common.num(self.var_sy, 1.0)
             if base_y:
                 self.var_ratio.set(f"{base_x / base_y:.4g}")
         self._sync_gain()
 
     def _sync_gain(self) -> None:
         locked = bool(self.var_lock.get())
-        base_x = common.num(self.var_sx, 1.7)
-        base_y = common.num(self.var_sy, 0.7)
+        base_x = common.num(self.var_sx, 1.0)
+        base_y = common.num(self.var_sy, 1.0)
         self._ratio_entry.configure(state="normal" if locked else "disabled")
         for widget in getattr(self, "_x_gain_widgets", []):
             try:

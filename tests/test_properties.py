@@ -318,7 +318,8 @@ def _():
     from guntracer.core.gain import Gain
 
     gain = Gain(y_factor=0.7, lock=True, ratio=2.475)
-    gen = pipeline.generate([EXAMPLE], pipeline.Options(rpm=900, name="gain_p", gain=gain))
+    gen = pipeline.generate([EXAMPLE], pipeline.Options(
+        rpm=900, name="gain_p", scale_x=1.7, scale_y=0.7, gain=gain))
     sx, sy = gen.macro["moveScaleX"], gen.macro["moveScaleY"]
     assert abs(sx - 1.21275) < 1e-9 and abs(sy - 0.49) < 1e-9, (sx, sy)
     assert abs(sx / sy - 2.475) < 1e-12

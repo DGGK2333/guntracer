@@ -20,8 +20,8 @@ from .detect import Detection, Dot
 class Options:
     rpm: float = 700.0
     name: str = ""
-    scale_x: float = macro_mod.TEMPLATE["moveScaleX"] or 1.7
-    scale_y: float = 0.7
+    scale_x: float = 1.0
+    scale_y: float = 1.0
     segments: Optional[int] = None       # None = 按射速自动
     min_wait: float = macro_mod.DEFAULT_MIN_WAIT
     cap: int = macro_mod.DEFAULT_MAX_SEGMENTS

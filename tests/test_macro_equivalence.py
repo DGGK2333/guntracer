@@ -21,6 +21,8 @@ sys.path.insert(0, HERE)
 sys.path.append(REF_ROOT)
 
 RPMS = (500, 600, 700, 800, 900, 1000)
+# 显式指定基准缩放：比的是「算法等价」，不是两边各自的默认值（默认值会随版本变）
+BASE_SX, BASE_SY = 1.7, 0.7
 
 
 def main() -> int:
@@ -45,7 +47,8 @@ def main() -> int:
             for rpm in RPMS:
                 name_tag = f"{os.path.splitext(name)[0].replace(' ', '_')}_{rpm}"
                 try:
-                    ro = rp.Options(rpm=float(rpm), name=name_tag)
+                    ro = rp.Options(rpm=float(rpm), name=name_tag,
+                                    scale_x=BASE_SX, scale_y=BASE_SY)
                     ref = rp.generate([path], ro)
                     rp.write_outputs(ref, tmp)
                     ref_macro = ref.macro
@@ -53,7 +56,8 @@ def main() -> int:
                     ref, ref_err = None, str(exc)
 
                 try:
-                    no = np_.Options(rpm=float(rpm), name=name_tag)
+                    no = np_.Options(rpm=float(rpm), name=name_tag,
+                                    scale_x=BASE_SX, scale_y=BASE_SY)
                     new = np_.generate([path], no)
                     new_macro = new.macro
                 except Exception as exc:  # noqa: BLE001

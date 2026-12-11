@@ -101,8 +101,8 @@ class MakeTab(ttk.Frame):
         self.var_rpm = tk.StringVar(value="700")
         self.var_name = tk.StringVar(value="")
         self.var_segments = tk.StringVar(value="自动")
-        self.var_sx = tk.StringVar(value="1.7")
-        self.var_sy = tk.StringVar(value="0.7")
+        self.var_sx = tk.StringVar(value="1")
+        self.var_sy = tk.StringVar(value="1")
         self.var_min_wait = tk.StringVar(value="8.0")
         self.var_cap = tk.StringVar(value="8")
         common.build_form(card, [
@@ -359,7 +359,7 @@ class MakeTab(ttk.Frame):
         if self.var_lock.get() and not self.var_ratio.get().strip():
             # 首次锁定：用当前基准比填上，等价于等比放大
             try:
-                base = common.num(self.var_sx, 1.7) / common.num(self.var_sy, 0.7)
+                base = common.num(self.var_sx, 1.0) / common.num(self.var_sy, 1.0)
             except ZeroDivisionError:
                 base = 1.0
             self.var_ratio.set(f"{base:.4g}")
@@ -386,7 +386,7 @@ class MakeTab(ttk.Frame):
     def _update_gain_info(self) -> None:
         try:
             gain = self._gain()
-            base_x, base_y = common.num(self.var_sx, 1.7), common.num(self.var_sy, 0.7)
+            base_x, base_y = common.num(self.var_sx, 1.0), common.num(self.var_sy, 1.0)
             gain.validate(base_x, base_y)
             if gain.lock:
                 self.var_gain_x.set(f"{gain.shown_x_factor(base_x, base_y):.4g}")
@@ -460,7 +460,7 @@ class MakeTab(ttk.Frame):
 
         dots = [type("D", (), {"x": p[0], "y": p[1]}) for p in points]
         cx, cy, _ = pipeline.compute_offsets(
-            dots, common.num(self.var_sx, 1.7), common.num(self.var_sy, 0.7))
+            dots, common.num(self.var_sx, 1.0), common.num(self.var_sy, 1.0))
         self.var_preview.set(
             f"每发 {interval:.3f} ms · {'自动' if seg is None else '手动'} {use} 段"
             f"（自动档 {auto}）\n"
@@ -474,8 +474,8 @@ class MakeTab(ttk.Frame):
         return pipeline.Options(
             rpm=common.num(self.var_rpm, 700),
             name=self.var_name.get().strip(),
-            scale_x=common.num(self.var_sx, 1.7),
-            scale_y=common.num(self.var_sy, 0.7),
+            scale_x=common.num(self.var_sx, 1.0),
+            scale_y=common.num(self.var_sy, 1.0),
             segments=None if seg_text == "自动" else int(seg_text),
             min_wait=common.num(self.var_min_wait, M.DEFAULT_MIN_WAIT),
             cap=common.int_num(self.var_cap, M.DEFAULT_MAX_SEGMENTS),
