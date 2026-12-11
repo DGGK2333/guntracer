@@ -29,10 +29,6 @@ from .core.macro import playback_steps
 _user32 = ctypes.WinDLL("user32", use_last_error=True)
 _winmm = ctypes.WinDLL("winmm", use_last_error=True)
 
-
-class _POINT(ctypes.Structure):
-    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
-
 INPUT_MOUSE = 0
 MOUSEEVENTF_MOVE = 0x0001
 VK_LBUTTON = 0x01
@@ -90,16 +86,6 @@ def key_down(vk: int) -> bool:
     if vk <= 0:
         return False
     return bool(_user32.GetAsyncKeyState(int(vk)) & 0x8000)
-
-
-def cursor_pos() -> tuple:
-    point = _POINT()
-    _user32.GetCursorPos(ctypes.byref(point))
-    return (point.x, point.y)
-
-
-def set_cursor_pos(x: int, y: int) -> None:
-    _user32.SetCursorPos(int(x), int(y))
 
 
 def foreground_title() -> str:
