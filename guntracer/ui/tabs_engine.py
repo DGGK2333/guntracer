@@ -90,9 +90,25 @@ class EngineTab(ttk.Frame):
         self.dot_state = StatusDot(card_run, "未启动", theme.COLOR_MUTED)
         card_run.add_full(self.dot_state)
         self.var_live = tk.StringVar(value="")
-        ttk.Label(card_run, textvariable=self.var_live, style="Mono.TLabel").grid(
+        ttk.Label(card_run, textvariable=self.var_live, style="Mono.TLabel",
+                  wraplength=440, justify="left").grid(
             row=card_run._row, column=0, columnspan=2, sticky="w")
         card_run._row += 1
+
+        # ---- 诊断：注入失败与权限，这是「前台正常、游戏里不动」的头号原因 ----
+        self.var_diag = tk.StringVar(value="")
+        ttk.Label(card_run, textvariable=self.var_diag, style="Mono.TLabel",
+                  wraplength=440, justify="left").grid(
+            row=card_run._row, column=0, columnspan=2, sticky="w", pady=(6, 2))
+        card_run._row += 1
+        self.var_elev = tk.StringVar(value="")
+        ttk.Label(card_run, textvariable=self.var_elev, style="Muted.TLabel",
+                  wraplength=440, justify="left").grid(
+            row=card_run._row, column=0, columnspan=2, sticky="w")
+        card_run._row += 1
+        self.btn_elev = ttk.Button(card_run, text="以管理员身份重启（游戏若以管理员运行则需要）",
+                                   bootstyle="warning-outline", command=self._relaunch_admin)
+        card_run.add_full(self.btn_elev)
 
         # --- 实测
         card_bench = Card(self, "4 · 实测定时精度")
@@ -135,6 +151,7 @@ class EngineTab(ttk.Frame):
             self.var_macro.set(self._names[0] if self._names else "")
         self.cap_trigger.set_vk(self.app.cfg.engine_trigger_vk)
         self.cap_toggle.set_vk(self.app.cfg.engine_toggle_vk)
+        self.refresh_elevation()
         self._on_macro_change()
 
     def start_with(self, name: str) -> bool:
@@ -204,6 +221,33 @@ class EngineTab(ttk.Frame):
             self.app.log(f"同步失败: {exc}", "error")
 
     # ------------------------------------------------------------ 启停
+    def _relaunch_admin(self) -> None:
+        if engine_mod.is_elevated():
+            self.app.log("当前已经是管理员权限，不需要重启", "warn")
+            return
+        from tkinter import messagebox
+
+        if not messagebox.askyesno("以管理员身份重启",
+                                   "将关闭当前窗口并以管理员身份重新启动。\n"
+                                   "继续？"):
+            return
+        if engine_mod.relaunch_elevated():
+            try:
+                if self.app.engine is not None:
+                    self.app.engine.stop()
+            finally:
+                self.app.destroy()
+        else:
+            self.app.log("提权启动被拒绝或失败", "error")
+
+    def refresh_elevation(self) -> None:
+        if engine_mod.is_elevated():
+            self.var_elev.set("权限：管理员 —— 可以向以管理员运行的游戏注入输入")
+            self.btn_elev.configure(state="disabled")
+        else:
+            self.var_elev.set("权限：普通用户 —— 若游戏以管理员运行，注入会被系统静默拒绝")
+            self.btn_elev.configure(state="normal")
+
     def _build_config(self) -> engine_mod.EngineConfig:
         return engine_mod.EngineConfig(
             trigger_vk=self.cap_trigger.vk,
@@ -259,6 +303,17 @@ class EngineTab(ttk.Frame):
         self._stop_poll()
         self.app.log("引擎已停止")
 
+    def _update_diag(self, stats) -> None:
+        """诊断两行：注入成败 + 当前前台窗口（排查窗口过滤与权限用）。"""
+        if stats.blocked:
+            first = f"注入 {stats.sent} 次成功 · {stats.blocked} 次被系统拒绝 → 权限不足"
+        elif stats.sent:
+            first = f"注入 {stats.sent} 次 · 全部成功"
+        else:
+            first = "还没有注入（按住触发键试试）"
+        fg = engine_mod.foreground_title()
+        self.var_diag.set(f"{first}\n前台窗口：{fg[:46] if fg else '(无)'}")
+
     def _on_state(self, stats: engine_mod.EngineStats) -> None:
         def apply() -> None:
             if not self.winfo_exists():
@@ -267,6 +322,7 @@ class EngineTab(ttk.Frame):
                 self.var_live.set(f"已补 {stats.shots} 段 · 实测 {stats.measured_rpm:.1f} 发/分")
             elif self.app.engine is not None and self.app.engine.running:
                 self.var_live.set("待触发" if stats.enabled else "已暂停（开关热键）")
+            self._update_diag(stats)
 
         try:
             self.after(0, apply)
@@ -283,6 +339,7 @@ class EngineTab(ttk.Frame):
             stats = self.app.engine.snapshot()
             self.dot_state.set("运行中 · 已暂停" if not stats.enabled else "运行中",
                                theme.COLOR_WARN if not stats.enabled else theme.COLOR_OK)
+            self._update_diag(stats)
             self._poll_job = self.after(400, tick)
 
         tick()

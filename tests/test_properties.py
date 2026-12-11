@@ -201,6 +201,52 @@ def _():
 # ---------------------------------------------------------------- INV 不变量
 
 
+@prop("BUG-10 注入被系统拒绝时必须计数并报警，不得静默继续")
+def _():
+    from guntracer import engine as E
+    from guntracer.core import macro as M
+
+    build = M.build_macro([0] * 6, [6] * 6, "blk", 600, 1.0, 1.0, 3)
+    M.verify_macro(build, 7)
+    logs = []
+    eng = E.RecoilEngine(build.macro,
+                         E.EngineConfig(trigger_vk=0x7B, toggle_vk=0x7A),
+                         on_log=logs.append)
+    orig = E.send_relative_move
+    E.send_relative_move = lambda dx, dy: False        # 模拟 UIPI 拒绝
+    try:
+        steps = eng._shots[0]
+        for _ in range(3):
+            eng._play_shot(steps)
+    finally:
+        E.send_relative_move = orig
+    stats = eng.snapshot()
+    # 每发 3 段移动，3 发就是 9 次注入，全部被拒
+    assert stats.blocked == 9, stats.blocked
+    assert stats.sent == 0
+    assert any("被系统拒绝" in m for m in logs), logs
+
+
+@prop("BUG-11 注入成功与被拒必须分别计数（成功数不能被失败污染）")
+def _():
+    from guntracer import engine as E
+    from guntracer.core import macro as M
+
+    build = M.build_macro([0] * 6, [6] * 6, "mix", 600, 1.0, 1.0, 3)
+    eng = E.RecoilEngine(build.macro, E.EngineConfig(trigger_vk=0x7B, toggle_vk=0x7A))
+    orig = E.send_relative_move
+    answers = [True, False, True, True]
+    E.send_relative_move = lambda dx, dy: answers.pop(0) if answers else True
+    try:
+        for _ in range(4):
+            eng._play_shot(eng._shots[0])
+    finally:
+        E.send_relative_move = orig
+    stats = eng.snapshot()
+    # 4 发 × 每发 3 段 = 12 次注入，其中 1 次被拒、11 次成功
+    assert stats.sent == 11 and stats.blocked == 1, (stats.sent, stats.blocked)
+
+
 @prop("INV-01 时间轴零误差：W/speed 精确等于 60000/rpm")
 def _():
     r = rng(1)

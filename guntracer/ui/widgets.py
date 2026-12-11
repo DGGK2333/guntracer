@@ -86,13 +86,15 @@ class Card(ttk.Labelframe):
         return self
 
     def add_row_pair(self, label_left: str, widget_left, label_right: str, widget_right) -> "Card":
+        """一行两列。``in_=holder`` 不能省——控件的 master 是 Card，
+        直接 ``widget.grid(...)`` 会把它 grid 进 Card 的 row=0，和射速那一行重叠。"""
         holder = ttk.Frame(self)
         holder.columnconfigure(1, weight=1)
         holder.columnconfigure(3, weight=1)
         ttk.Label(holder, text=label_left, width=5, anchor="w").grid(row=0, column=0, sticky="w")
-        widget_left.grid(row=0, column=1, sticky="ew", padx=(0, 8))
+        widget_left.grid(row=0, column=1, sticky="ew", padx=(0, 8), in_=holder)
         ttk.Label(holder, text=label_right, width=5, anchor="w").grid(row=0, column=2, sticky="w")
-        widget_right.grid(row=0, column=3, sticky="ew")
+        widget_right.grid(row=0, column=3, sticky="ew", in_=holder)
         self.add_full(holder)
         return self
 

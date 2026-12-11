@@ -69,8 +69,41 @@ _user32.SendInput.argtypes = (ctypes.c_uint, ctypes.POINTER(_INPUT), ctypes.c_in
 _user32.SendInput.restype = ctypes.c_uint
 
 
+def is_elevated() -> bool:
+    """当前进程是否以管理员身份运行。
+
+    这条很关键：Windows 的 UIPI 会**静默丢弃**低权限进程发往高权限窗口的注入输入。
+    游戏以管理员运行时，非管理员的本程序注入的位移会被系统吃掉，而且 SendInput
+    仍然"不报错"——只有看返回值才知道。表现就是"前台看不见，游戏里压不住"。
+    """
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def relaunch_elevated(argv=None) -> bool:
+    """以管理员身份重启自己（打包成 exe 与源码运行都支持）。"""
+    import subprocess
+    import sys
+
+    argv = list(argv or sys.argv)
+    try:
+        if getattr(sys, "frozen", False):
+            exe, params = argv[0], subprocess.list2cmdline(argv[1:])
+        else:
+            exe, params = sys.executable, subprocess.list2cmdline(argv)
+        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, None, 1)
+        return rc > 32
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def send_relative_move(dx: int, dy: int) -> bool:
-    """注入相对鼠标位移（与 QuickInput 的移动动作同语义）。"""
+    """注入相对鼠标位移（与 QuickInput 的移动动作同语义）。
+
+    返回值必须被检查：被 UIPI 拒绝时 SendInput 只是返回 0，不会抛异常。
+    """
     if dx == 0 and dy == 0:
         return True
     inp = _INPUT(type=INPUT_MOUSE,
@@ -147,6 +180,9 @@ class EngineStats:
     target_rpm: float = 0.0
     enabled: bool = False
     firing: bool = False
+    blocked: int = 0            # 被系统拒绝的注入次数（权限/完整性级别不足）
+    sent: int = 0               # 成功注入次数
+    foreground: str = ""        # 当前前台窗口标题（排查窗口过滤用）
     last_error: str = ""
 
 
@@ -244,6 +280,7 @@ class RecoilEngine:
                     self._emit()
                 toggle_was_down = toggle_down
 
+                self._stats.foreground = foreground_title() if not self._window_ok() or self._stats.blocked else self._stats.foreground
                 trigger_down = enabled and self._window_ok() and key_down(self.cfg.trigger_vk)
 
                 if not trigger_down:
@@ -303,7 +340,13 @@ class RecoilEngine:
             if step.wait_ms > 0:
                 precise_sleep(step.wait_ms / 1000.0)
             if step.dx or step.dy:
-                send_relative_move(step.dx, step.dy)
+                if send_relative_move(step.dx, step.dy):
+                    self._stats.sent += 1
+                else:
+                    self._stats.blocked += 1
+                    if self._stats.blocked == 1:
+                        self._log("位移注入被系统拒绝（SendInput 返回 0）。多半是游戏以管理员"
+                                  "运行而本程序不是——用「以管理员身份重启」再试")
 
     # ---- 实测 ----
     def benchmark(self, shots: int = 12) -> Dict[str, float]:

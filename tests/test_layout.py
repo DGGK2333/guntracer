@@ -50,6 +50,54 @@ def audit_overflow(tab, label):
     check(not problems, f"{label} 无溢出" + ("" if not problems else f"（{problems[:3]}）"))
 
 
+def audit_grid_collisions(tab, label):
+    """同一容器里不得有两个控件抢同一个单元格。
+
+    BUG 回归：`Card.add_row_pair` 曾经没加 `in_=holder`，所有两列行都 grid 到 Card 的
+    row=0，正好压在射速那一格上——射速输入框被盖住，怎么改都还是默认 700。
+    """
+    from guntracer.ui.widgets import Card
+
+    problems = []
+    for widget in walk(tab, []):
+        if not isinstance(widget, Card):
+            continue
+        cells = {}
+        for child in widget.winfo_children():
+            info = child.grid_info()
+            if not info:
+                continue
+            key = (str(info.get("in", "")), int(info["row"]), int(info["column"]))
+            if key in cells:
+                problems.append(f"{widget.cget('text').strip()} 单元格冲突 row={key[1]} "
+                                f"col={key[2]}: {cells[key]} 与 {child.winfo_class()}")
+            cells[key] = child.winfo_class()
+    check(not problems, f"{label} 字段无重叠" + ("" if not problems else f"（{problems[:3]}）"))
+
+
+def audit_rpm_entry(app, label):
+    """射速必须能通过真实键入改掉（端到端，不只改变量）。"""
+    app.notebook.select(app.tab_make)
+    app.update()
+    make = app.tab_make
+    target = str(make.var_rpm)
+    entries = [w for w in walk(make, [])
+               if w.winfo_class() == "TEntry" and str(w.cget("textvariable")) == target]
+    if not check(len(entries) >= 1, f"{label} 找得到射速输入框（{len(entries)} 个）"):
+        return
+    entry = entries[0]
+    entry.focus_set()
+    app.update()
+    entry.select_range(0, "end")
+    entry.delete(0, "end")
+    for ch in "875":
+        entry.insert("end", ch)
+        app.update()
+    check(make.var_rpm.get() == "875", f"{label} 键入后射速变量为 875（实为 {make.var_rpm.get()!r}）")
+    check(abs(make._build_options().rpm - 875.0) < 1e-9,
+          f"{label} 生成参数取到 875（实为 {make._build_options().rpm}）")
+
+
 def main() -> int:
     from guntracer.config import Config
     from guntracer.ui.app import App
@@ -76,6 +124,9 @@ def main() -> int:
                 app.notebook.select(tab)
                 app.update()
                 audit_overflow(tab, f"{geometry}/{label}")
+                audit_grid_collisions(tab, f"{geometry}/{label}")
+
+        audit_rpm_entry(app, "射速键入")
 
         # 关键区域尺寸
         app.geometry("1080x720")
