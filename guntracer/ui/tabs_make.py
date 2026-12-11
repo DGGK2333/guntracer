@@ -15,12 +15,14 @@ from ..core import store
 from ..core import detect as D
 from ..core import macro as M
 from ..core import pipeline
+from ..core.gain import Gain, presets as gain_presets
 from . import common, theme
 from .widgets import Card, ImageCanvas, ScrolledFrame
 
 IMAGE_TYPES = [("图片", "*.png *.jpg *.jpeg *.bmp *.webp"), ("所有文件", "*.*")]
 MODE_LABELS = {"auto": "绿点（自动回退黑孔）", "green": "绿点标记", "blackhat": "黑孔靶纸"}
 MODE_KEYS = {v: k for k, v in MODE_LABELS.items()}
+GAIN_PRESETS = gain_presets()
 
 
 class MakeTab(ttk.Frame):
@@ -105,12 +107,49 @@ class MakeTab(ttk.Frame):
                          values=["自动"] + [str(i) for i in range(2, 9)],
                          hint="每发拆成几次位移。射速越快段数越少"),
         ])
-        common.build_form(card, [common.Field("缩放X", self.var_sx, width=8),
-                                 common.Field("缩放Y", self.var_sy, width=8)], two_col=True)
-        ttk.Label(card, text="鼠标计数 / 像素。压不住调大 Y，压过头调小 Y，横飘微调 X",
+        common.build_form(card, [common.Field("基准X", self.var_sx, width=8),
+                                 common.Field("基准Y", self.var_sy, width=8)], two_col=True)
+        ttk.Label(card, text="基准 = 鼠标计数 / 像素。下面的倍率在此基础上放大或缩小",
                   style="Muted.TLabel", wraplength=340, justify="left").grid(
             row=card._row, column=0, columnspan=2, sticky="w", pady=(0, 4))
         card._row += 1
+
+        # ---- 位移倍率 + X:Y 比例锁定 ----
+        self.var_gain_y = tk.StringVar(value="1.0")
+        self.var_gain_x = tk.StringVar(value="1.0")
+        self.var_lock = tk.BooleanVar(value=False)
+        self.var_ratio = tk.StringVar(value="")
+        common.build_form(card, [
+            common.Field("Y 倍率", self.var_gain_y, width=8,
+                         hint="0.7 = 缩到七成，1.3 = 放大三成"),
+            common.Field("X 倍率", self.var_gain_x, width=8,
+                         hint="比例锁定后由 Y 自动算，不用手动改"),
+        ], two_col=True)
+        lock_row = ttk.Frame(card)
+        ttk.Checkbutton(lock_row, text="比例锁定", variable=self.var_lock,
+                        bootstyle="round-toggle",
+                        command=self._on_lock_toggle).pack(side="left")
+        ttk.Label(lock_row, text="  X = Y ×").pack(side="left")
+        self._ratio_entry = ttk.Entry(lock_row, textvariable=self.var_ratio, width=8)
+        self._ratio_entry.pack(side="left", padx=(4, 4))
+        ttk.Label(lock_row, text="", style="Muted.TLabel").pack(side="left")
+        card.add_full(lock_row)
+
+        # 控件的 master 是 card（不在 holder 里），按 textvariable 直接找
+        self._x_gain_widgets = [
+            w for w in card.winfo_children()
+            if w.winfo_class() == "TEntry"
+            and str(w.cget("textvariable")) == str(self.var_gain_x)
+        ]
+        preset_row = ttk.Frame(card)
+        for text, gain in GAIN_PRESETS:
+            ttk.Button(preset_row, text=text, width=5, bootstyle="secondary-outline",
+                       command=lambda g=gain: self._apply_gain_preset(g)).pack(
+                side="left", padx=(0, 3))
+        card.add_full(preset_row)
+
+        self._gain_info = common.InfoLabel(card, "", wrap=340)
+        card.add_full(self._gain_info)
         common.build_form(card, [common.Field("最小等待", self.var_min_wait, width=8),
                                  common.Field("段数上限", self.var_cap, width=8)], two_col=True)
 
@@ -141,6 +180,9 @@ class MakeTab(ttk.Frame):
                     self.var_cap, self.var_expected, self.var_name, self.var_segments):
             var.trace_add("write", lambda *_: self._update_preview())
         self.var_rpm.trace_add("write", lambda *_: self._auto_name())
+        for var in (self.var_gain_y, self.var_gain_x, self.var_ratio,
+                    self.var_sx, self.var_sy):
+            var.trace_add("write", lambda *_: self._update_gain_info())
 
     # ------------------------------------------------------------ 右栏
     def _build_right(self, parent) -> None:
@@ -177,6 +219,12 @@ class MakeTab(ttk.Frame):
         self.var_rpm.set(f"{cfg.default_rpm:g}")
         self.var_expected.set(str(cfg.expected_dots or 0))
         self.var_mode.set(MODE_LABELS.get(cfg.detection_mode, MODE_LABELS["auto"]))
+        self.var_gain_y.set(f"{cfg.gain_y:g}")
+        self.var_gain_x.set(f"{cfg.gain_x:g}")
+        self.var_lock.set(bool(cfg.gain_lock))
+        if cfg.gain_ratio:
+            self.var_ratio.set(f"{cfg.gain_ratio:g}")
+        self._sync_gain_locked()
         self._refresh_sample_list()
 
     def refresh(self) -> None:
@@ -294,6 +342,52 @@ class MakeTab(ttk.Frame):
         stem = os.path.splitext(os.path.basename(self.samples[0]))[0].replace(" ", "_")
         self.var_name.set(f"{stem}_{common.num(self.var_rpm, 700):g}")
 
+    # ---- 倍率 ----
+    def _gain(self) -> Gain:
+        ratio = common.num(self.var_ratio, 0) or None
+        return Gain(y_factor=common.num(self.var_gain_y, 1.0),
+                    x_factor=common.num(self.var_gain_x, 1.0),
+                    lock=bool(self.var_lock.get()), ratio=ratio)
+
+    def _on_lock_toggle(self) -> None:
+        if self.var_lock.get() and not self.var_ratio.get().strip():
+            # 首次锁定：用当前基准比填上，等价于等比放大
+            try:
+                base = common.num(self.var_sx, 1.7) / common.num(self.var_sy, 0.7)
+            except ZeroDivisionError:
+                base = 1.0
+            self.var_ratio.set(f"{base:.4g}")
+        self._sync_gain_locked()
+
+    def _sync_gain_locked(self) -> None:
+        """锁定时 X 倍率由 Y 推出，输入框置灰；显示实际缩放。"""
+        locked = bool(self.var_lock.get())
+        for widget in self._x_gain_widgets:
+            try:
+                widget.configure(state="disabled" if locked else "normal")
+            except tk.TclError:
+                pass
+        self._ratio_entry.configure(state="normal" if locked else "disabled")
+        self._update_gain_info()
+
+    def _apply_gain_preset(self, gain: Gain) -> None:
+        self.var_lock.set(True)
+        self.var_gain_y.set(f"{gain.y_factor:g}")
+        if not self.var_ratio.get().strip():
+            self._on_lock_toggle()
+        self._sync_gain_locked()
+
+    def _update_gain_info(self) -> None:
+        try:
+            gain = self._gain()
+            base_x, base_y = common.num(self.var_sx, 1.7), common.num(self.var_sy, 0.7)
+            gain.validate(base_x, base_y)
+            if gain.lock:
+                self.var_gain_x.set(f"{gain.shown_x_factor(base_x, base_y):.4g}")
+            self._gain_info.set(gain.summary(base_x, base_y))
+        except (ValueError, ZeroDivisionError) as exc:
+            self._gain_info.set(f"倍率不合法：{exc}")
+
     def _mark_name_touched(self) -> None:
         self._name_touched = True
 
@@ -383,6 +477,7 @@ class MakeTab(ttk.Frame):
             expected=common.int_num(self.var_expected, 0),
             prune=bool(self.var_prune.get()),
             trigger_vk=self.app.cfg.engine_trigger_vk,
+            gain=self._gain(),
         )
 
     def _install_external(self) -> None:
@@ -395,6 +490,11 @@ class MakeTab(ttk.Frame):
             return
         opts = self._build_options()
         opts.name = store.sanitize_name(opts.name or "macro")
+        self.app.cfg.gain_y = opts.gain.y_factor
+        self.app.cfg.gain_x = opts.gain.x_factor
+        self.app.cfg.gain_lock = opts.gain.lock
+        self.app.cfg.gain_ratio = opts.gain.ratio or 0.0
+        self.app.cfg.save()
         ofk = self._user_points      # 画布上报的人工修正点；None 表示走检测
         self.configure(cursor="watch")
         try:

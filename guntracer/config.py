@@ -60,6 +60,11 @@ class Config:
     out_dir: str = ""
     scale_x: float = DEFAULT_SCALE_X
     scale_y: float = DEFAULT_SCALE_Y
+    # 位移倍率：在基准缩放之上放大/缩小，可锁定 X:Y 比例（只调 Y）
+    gain_y: float = 1.0
+    gain_x: float = 1.0
+    gain_lock: bool = False
+    gain_ratio: float = 0.0          # 0 = 沿用基准缩放比
     min_wait: float = DEFAULT_MIN_WAIT
     max_segments: int = DEFAULT_MAX_SEGMENTS
     theme: str = "tokyo-night-dark"

@@ -11,6 +11,7 @@ import ttkbootstrap as ttk
 from .. import engine as engine_mod
 from .. import quickinput
 from ..core import store
+from ..core.gain import Gain
 from . import common, theme
 from .widgets import Card, KeyCapture, StatusDot
 
@@ -63,14 +64,39 @@ class EngineTab(ttk.Frame):
         card_run.add("速度倍率", ttk.Entry(card_run, textvariable=self.var_rate, width=8),
                      hint="1.0 = 按宏原射速；宏射速标错了可用它整体缩放")
 
+        self.var_gain_y = tk.StringVar(value=f"{app.cfg.gain_y:g}")
+        self.var_gain_x = tk.StringVar(value=f"{app.cfg.gain_x:g}")
+        self.var_lock = tk.BooleanVar(value=bool(app.cfg.gain_lock))
+        self.var_ratio = tk.StringVar(
+            value=f"{app.cfg.gain_ratio:g}" if app.cfg.gain_ratio else "")
+        card_run.add_row_pair("Y 倍率", ttk.Entry(card_run, textvariable=self.var_gain_y, width=8),
+                              "X 倍率", ttk.Entry(card_run, textvariable=self.var_gain_x, width=8))
+        lock_row = ttk.Frame(card_run)
+        ttk.Checkbutton(lock_row, text="比例锁定", variable=self.var_lock,
+                        bootstyle="round-toggle", command=self._sync_gain).pack(side="left")
+        ttk.Label(lock_row, text="  X = Y ×").pack(side="left")
+        self._ratio_entry = ttk.Entry(lock_row, textvariable=self.var_ratio, width=8)
+        self._ratio_entry.pack(side="left")
+        card_run.add_full(lock_row)
+        self._gain_info = common.InfoLabel(card_run, "", wrap=440)
+        card_run.add_full(self._gain_info)
+
         self.var_sx = tk.StringVar(value="")
         self.var_sy = tk.StringVar(value="")
-        card_run.add_row_pair("覆盖X", ttk.Entry(card_run, textvariable=self.var_sx, width=8),
-                              "覆盖Y", ttk.Entry(card_run, textvariable=self.var_sy, width=8))
-        ttk.Label(card_run, text="留空 = 用宏里的缩放；临时救场用，长用还是重生成宏",
+        card_run.add_row_pair("基准X", ttk.Entry(card_run, textvariable=self.var_sx, width=8),
+                              "基准Y", ttk.Entry(card_run, textvariable=self.var_sy, width=8))
+        ttk.Label(card_run, text="倍率实时生效；基准留空 = 用宏里的缩放。长用仍建议重生成宏",
                   style="Muted.TLabel", wraplength=440).grid(
             row=card_run._row, column=0, columnspan=2, sticky="w")
         card_run._row += 1
+        # 控件的 master 是 card_run（不在 holder 里），按 textvariable 找 X 倍率框
+        self._x_gain_widgets = [
+            w for w in card_run.winfo_children()
+            if w.winfo_class() == "TEntry"
+            and str(w.cget("textvariable")) == str(self.var_gain_x)
+        ]
+        for var in (self.var_gain_y, self.var_gain_x, self.var_ratio):
+            var.trace_add("write", lambda *_: self._sync_gain())
 
         self.var_window = tk.StringVar(value=app.cfg.engine_window_filter)
         self.var_only_window = tk.BooleanVar(value=app.cfg.engine_only_in_window)
@@ -152,6 +178,7 @@ class EngineTab(ttk.Frame):
         self.cap_trigger.set_vk(self.app.cfg.engine_trigger_vk)
         self.cap_toggle.set_vk(self.app.cfg.engine_toggle_vk)
         self.refresh_elevation()
+        self._sync_gain()
         self._on_macro_change()
 
     def start_with(self, name: str) -> bool:
@@ -248,6 +275,33 @@ class EngineTab(ttk.Frame):
             self.var_elev.set("权限：普通用户 —— 若游戏以管理员运行，注入会被系统静默拒绝")
             self.btn_elev.configure(state="normal")
 
+    def _gain(self) -> Gain:
+        return Gain(y_factor=common.num(self.var_gain_y, 1.0),
+                    x_factor=common.num(self.var_gain_x, 1.0),
+                    lock=bool(self.var_lock.get()),
+                    ratio=common.num_or_none(self.var_ratio))
+
+    def _sync_gain(self) -> None:
+        locked = bool(self.var_lock.get())
+        base_x = common.num(self.var_sx, 1.7)
+        base_y = common.num(self.var_sy, 0.7)
+        if locked and not self.var_ratio.get().strip() and base_y:
+            self.var_ratio.set(f"{base_x / base_y:.4g}")   # 首次锁定：填上基准比
+        self._ratio_entry.configure(state="normal" if locked else "disabled")
+        for widget in getattr(self, "_x_gain_widgets", []):
+            try:
+                widget.configure(state="disabled" if locked else "normal")
+            except tk.TclError:
+                pass
+        try:
+            gain = self._gain()
+            gain.validate(base_x, base_y)
+            if gain.lock:
+                self.var_gain_x.set(f"{gain.shown_x_factor(base_x, base_y):.4g}")
+            self._gain_info.set(gain.summary(base_x, base_y))
+        except (ValueError, ZeroDivisionError) as exc:
+            self._gain_info.set(f"倍率不合法：{exc}")
+
     def _build_config(self) -> engine_mod.EngineConfig:
         return engine_mod.EngineConfig(
             trigger_vk=self.cap_trigger.vk,
@@ -255,6 +309,10 @@ class EngineTab(ttk.Frame):
             rate=common.num_or_none(self.var_rate) or 1.0,
             scale_x=common.num_or_none(self.var_sx),
             scale_y=common.num_or_none(self.var_sy),
+            gain_y=common.num(self.var_gain_y, 1.0),
+            gain_x=common.num(self.var_gain_x, 1.0),
+            lock=bool(self.var_lock.get()),
+            x_ratio=common.num_or_none(self.var_ratio),
             window_filter=self.var_window.get().strip(),
             only_in_window=bool(self.var_only_window.get()),
         )
@@ -273,6 +331,10 @@ class EngineTab(ttk.Frame):
         try:
             macro = store.load_macro(record.json_path)
             cfg = self._build_config()
+            self.app.cfg.gain_y = cfg.gain_y
+            self.app.cfg.gain_x = cfg.gain_x
+            self.app.cfg.gain_lock = cfg.lock
+            self.app.cfg.gain_ratio = cfg.x_ratio or 0.0
             self.app.cfg.engine_rate = cfg.rate
             self.app.cfg.engine_window_filter = cfg.window_filter
             self.app.cfg.engine_only_in_window = cfg.only_in_window

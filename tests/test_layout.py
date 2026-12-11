@@ -98,6 +98,34 @@ def audit_rpm_entry(app, label):
           f"{label} 生成参数取到 875（实为 {make._build_options().rpm}）")
 
 
+def audit_gain_lock(app, label):
+    """锁定比例后：X 倍率置灰、改 Y 时 X 自动跟着变、比例进入生成参数。"""
+    app.notebook.select(app.tab_make)
+    app.update()
+    make = app.tab_make
+    make.var_gain_y.set("0.7")
+    make.var_lock.set(True)
+    make._on_lock_toggle()
+    app.update()
+    check(make.var_ratio.get().strip() != "", f"{label} 勾选后自动填上基准比")
+    make.var_ratio.set("2.475")
+    app.update()
+    gain = make._build_options().gain
+    x_eff, y_eff = gain.effective(1.7, 0.7)
+    check(abs(x_eff / y_eff - 2.475) < 1e-9, f"{label} X/Y 精确等于 2.475（实为 {x_eff / y_eff:.6g}）")
+    check(bool(make._x_gain_widgets) and str(make._x_gain_widgets[0].cget("state")) == "disabled",
+          f"{label} X 倍率框被置灰")
+    shown = float(make.var_gain_x.get())
+    make.var_gain_y.set("1.4")          # 只改 Y
+    app.update()
+    check(abs(float(make.var_gain_x.get()) - shown * 2) < 1e-3,
+          f"{label} 只改 Y 时 X 自动跟随（{shown} -> {make.var_gain_x.get()}）")
+    make.var_lock.set(False)
+    make._sync_gain_locked()
+    app.update()
+    check(str(make._x_gain_widgets[0].cget("state")) == "normal", f"{label} 取消锁定后 X 可编辑")
+
+
 def main() -> int:
     from guntracer.config import Config
     from guntracer.ui.app import App
@@ -127,6 +155,7 @@ def main() -> int:
                 audit_grid_collisions(tab, f"{geometry}/{label}")
 
         audit_rpm_entry(app, "射速键入")
+        audit_gain_lock(app, "比例锁定")
 
         # 关键区域尺寸
         app.geometry("1080x720")

@@ -12,6 +12,7 @@ import numpy as np
 
 from . import detect as detect_mod
 from . import macro as macro_mod
+from .gain import Gain
 from .detect import Detection, Dot
 
 
@@ -28,6 +29,7 @@ class Options:
     expected: int = 0                    # 0 = 自动
     prune: bool = True
     trigger_vk: int = 1
+    gain: Gain = field(default_factory=Gain)
 
 
 @dataclass
@@ -54,6 +56,7 @@ def _validate(opts: Options) -> None:
         raise ValueError("射速必须大于 0")
     if opts.scale_x <= 0 or opts.scale_y <= 0:
         raise ValueError("移动缩放必须大于 0（X/Y 是“鼠标计数/像素”）")
+    opts.gain.validate(opts.scale_x, opts.scale_y)
     if opts.min_wait <= 0:
         raise ValueError("最小等待必须大于 0")
     if opts.cap < 2:
@@ -142,10 +145,13 @@ def generate(images: Sequence[str], opts: Options,
     auto_seg = macro_mod.choose_segments(opts.rpm, opts.min_wait, opts.cap)
     seg = auto_seg if opts.segments is None else max(2, min(int(opts.segments), opts.cap))
 
-    cx, cy, _px = compute_offsets(dots, opts.scale_x, opts.scale_y)
+    # 倍率折进缩放，而不是回放时再乘：这样 DP 会按新缩放重解段值，
+    # Σint(值×缩放) == 该发计数 依旧逐发精确；回放时再乘会累积截断误差。
+    scale_x, scale_y = opts.gain.effective(opts.scale_x, opts.scale_y)
+    cx, cy, _px = compute_offsets(dots, scale_x, scale_y)
     name = opts.name.strip() or _default_name(images[0], opts.rpm)
 
-    build = macro_mod.build_macro(cx, cy, name, opts.rpm, opts.scale_x, opts.scale_y,
+    build = macro_mod.build_macro(cx, cy, name, opts.rpm, scale_x, scale_y,
                                  seg, opts.min_wait, opts.cap)
     macro_mod.verify_macro(build, len(dots))
     build.macro["key"] = int(opts.trigger_vk)
@@ -154,6 +160,10 @@ def generate(images: Sequence[str], opts: Options,
     notes = list(build.notes)
     notes.append(f"射速 {opts.rpm:g} / 周期 {interval:.3f}ms → 段数 {seg}"
                  f"{'（自动）' if opts.segments is None else '（手动指定）'}")
+    if not opts.gain.is_identity():
+        notes.append(f"倍率 Y×{opts.gain.y_factor:g}"
+                     f"{' · 比例锁定 ' + format(opts.gain.resolved_ratio(opts.scale_x, opts.scale_y), '.4g') if opts.gain.lock else ' X×' + format(opts.gain.x_factor, 'g')}"
+                     f" → {opts.gain.summary(opts.scale_x, opts.scale_y)}")
 
     warnings = list(base.warnings) + extra_warns
     if first_image is not None:
@@ -260,6 +270,8 @@ def write_report(path: str, gen: Generation) -> None:
         f"**{build.real_rpm:.3f} 发/分**",
         f"- 每发 {build.segments} 段位移（射速分段表 + 最小等待钳制后的结果）",
         f"- 移动缩放：X={build.scale_x:g}、Y={build.scale_y:g}（= 计数/像素，宏内数值≈像素）",
+        f"- 位移倍率：{gen.options.gain.summary(gen.options.scale_x, gen.options.scale_y)}"
+        f"（基准 X={gen.options.scale_x:g} Y={gen.options.scale_y:g}）",
         f"- 总真实鼠标位移：x={build.total_x}、y={build.total_y} 计数",
         f"- 触发键：VK {gen.macro.get('key', 0)}",
         "",

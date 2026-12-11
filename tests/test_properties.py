@@ -247,6 +247,101 @@ def _():
     assert stats.sent == 11 and stats.blocked == 1, (stats.sent, stats.blocked)
 
 
+@prop("INV-23 锁定比例时 x/y 恒等于设定比例（与 Y 倍数、基准无关）")
+def _():
+    from guntracer.core.gain import Gain
+
+    for offset in range(200):
+        r = rng(offset)
+        base_x, base_y = r.uniform(0.3, 4.0), r.uniform(0.2, 2.0)
+        ratio = r.uniform(0.1, 6.0)
+        gain = Gain(y_factor=r.uniform(0.2, 3.0), lock=True, ratio=ratio)
+        gain.validate(base_x, base_y)
+        x_eff, y_eff = gain.effective(base_x, base_y)
+        assert abs(x_eff / y_eff - ratio) < 1e-12, (x_eff, y_eff, ratio)
+
+
+@prop("INV-24 未锁定比例时 x/y 各自独立按倍数缩放")
+def _():
+    from guntracer.core.gain import Gain
+
+    for offset in range(200):
+        r = rng(300 + offset)
+        base_x, base_y = r.uniform(0.3, 4.0), r.uniform(0.2, 2.0)
+        fx, fy = r.uniform(0.2, 3.0), r.uniform(0.2, 3.0)
+        gain = Gain(y_factor=fy, x_factor=fx, lock=False)
+        x_eff, y_eff = gain.effective(base_x, base_y)
+        assert abs(x_eff - base_x * fx) < 1e-12
+        assert abs(y_eff - base_y * fy) < 1e-12
+
+
+@prop("INV-25 不留比例时锁定 = 等比缩放（x/y 保持基准比）")
+def _():
+    from guntracer.core.gain import Gain
+
+    base_x, base_y = 1.7, 0.7
+    gain = Gain(y_factor=0.7, lock=True, ratio=None)
+    x_eff, y_eff = gain.effective(base_x, base_y)
+    assert abs(x_eff / y_eff - base_x / base_y) < 1e-12
+    assert abs(y_eff - base_y * 0.7) < 1e-12
+    assert abs(x_eff - base_x * 0.7) < 1e-12
+
+
+@prop("INV-26 倍率为 1 且未锁定时不改动基准")
+def _():
+    from guntracer.core.gain import Gain
+
+    for offset in range(50):
+        r = rng(600 + offset)
+        base_x, base_y = r.uniform(0.3, 4.0), r.uniform(0.2, 2.0)
+        gain = Gain()
+        assert gain.is_identity()
+        assert gain.effective(base_x, base_y) == (base_x, base_y)
+
+
+@prop("INV-27 非法倍率必须被拒（0、负数、非数）")
+def _():
+    from guntracer.core.gain import Gain
+
+    bad = [Gain(y_factor=0.0), Gain(y_factor=-1.0), Gain(y_factor=1.0, x_factor=0.0),
+           Gain(y_factor=1.0, lock=True, ratio=0.0), Gain(y_factor=1.0, lock=True, ratio=-2.0)]
+    for gain in bad:
+        try:
+            gain.validate(1.7, 0.7)
+        except ValueError:
+            continue
+        raise AssertionError(f"非法倍率未被拒: {gain}")
+
+
+@prop("INV-28 倍率折进宏的 moveScale，且逐发计数仍然精确")
+def _():
+    from guntracer.core.gain import Gain
+
+    gain = Gain(y_factor=0.7, lock=True, ratio=2.475)
+    gen = pipeline.generate([EXAMPLE], pipeline.Options(rpm=900, name="gain_p", gain=gain))
+    sx, sy = gen.macro["moveScaleX"], gen.macro["moveScaleY"]
+    assert abs(sx - 1.21275) < 1e-9 and abs(sy - 0.49) < 1e-9, (sx, sy)
+    assert abs(sx / sy - 2.475) < 1e-12
+    for block, row in zip([a for a in gen.macro["actions"] if a.get("type") == 7], gen.build.rows):
+        moves = [n for n in block["next"] if n.get("type") == 4]
+        assert sum(int(mv["x"] * sx) for mv in moves) == row.cx
+        assert sum(int(mv["y"] * sy) for mv in moves) == row.cy
+
+
+@prop("INV-29 引擎的倍率作用在基准缩放上，且不改动宏文件")
+def _():
+    from guntracer import engine as E
+    from guntracer.core.gain import Gain
+
+    build = M.build_macro([3] * 5, [4] * 5, "eng_gain", 600, 1.7, 0.7, 3)
+    M.verify_macro(build, 6)
+    before = json.dumps(build.macro, sort_keys=True)
+    plain = E.RecoilEngine(build.macro, E.EngineConfig(trigger_vk=0x7B))
+    boosted = E.RecoilEngine(build.macro, E.EngineConfig(trigger_vk=0x7B, gain_y=1.5))
+    assert abs(boosted.effective_scale[1] - plain.effective_scale[1] * 1.5) < 1e-12
+    assert json.dumps(build.macro, sort_keys=True) == before
+
+
 @prop("INV-01 时间轴零误差：W/speed 精确等于 60000/rpm")
 def _():
     r = rng(1)

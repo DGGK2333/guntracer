@@ -22,6 +22,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Sequence
 
+from .core.gain import Gain
 from .core.macro import playback_steps
 
 # ---------------------------------------------------------------- Win32
@@ -166,8 +167,12 @@ class EngineConfig:
     trigger_vk: int = VK_LBUTTON
     toggle_vk: int = 0x77           # F8
     rate: float = 1.0               # >1 更快，<1 更慢
-    scale_x: Optional[float] = None  # None = 用宏自己的 moveScale
+    scale_x: Optional[float] = None  # None = 用宏自己的 moveScale（基准）
     scale_y: Optional[float] = None
+    gain_y: float = 1.0              # 实时倍率：0.7 = 缩到七成
+    gain_x: float = 1.0
+    lock: bool = False               # 锁定 X:Y 比例，只调 Y
+    x_ratio: Optional[float] = None  # None = 用基准缩放比
     window_filter: str = ""
     only_in_window: bool = False
 
@@ -203,7 +208,14 @@ class RecoilEngine:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._stats = EngineStats()
-        self._shots = playback_steps(macro, cfg.scale_x, cfg.scale_y, cfg.rate)
+        # 倍率作用在「基准缩放」上：基准取显式覆盖值，否则取宏自己的 moveScale
+        base_x = float(cfg.scale_x if cfg.scale_x else macro.get("moveScaleX", 1.0))
+        base_y = float(cfg.scale_y if cfg.scale_y else macro.get("moveScaleY", 1.0))
+        gain = Gain(y_factor=cfg.gain_y, x_factor=cfg.gain_x, lock=cfg.lock, ratio=cfg.x_ratio)
+        gain.validate(base_x, base_y)
+        eff_x, eff_y = gain.effective(base_x, base_y)
+        self.effective_scale = (eff_x, eff_y)
+        self._shots = playback_steps(macro, eff_x, eff_y, cfg.rate)
         if not self._shots:
             raise ValueError("这个宏里没有可回放的补偿段（actions 为空或格式不符）")
         self._interval_ms = sum(s.wait_ms for s in self._shots[0])
