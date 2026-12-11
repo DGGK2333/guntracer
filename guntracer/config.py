@@ -48,10 +48,6 @@ def library_path() -> str:
     return os.path.join(app_dir(), "library.json")
 
 
-def resolve_out_dir(cfg_dir: str) -> str:
-    return cfg_dir or macros_dir()
-
-
 DEFAULT_SCALE_X = 1.7
 DEFAULT_SCALE_Y = 0.7
 DEFAULT_MIN_WAIT = 8.0

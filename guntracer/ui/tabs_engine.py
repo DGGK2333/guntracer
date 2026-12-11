@@ -10,19 +10,8 @@ import ttkbootstrap as ttk
 
 from .. import engine as engine_mod
 from .. import quickinput
-from . import theme
+from . import common, theme
 from .widgets import Card, KeyCapture, StatusDot
-
-
-def _num_or_none(var) -> Optional[float]:
-    text = str(var.get()).strip()
-    if not text:
-        return None
-    try:
-        value = float(text.replace(",", "."))
-        return value if value > 0 else None
-    except ValueError:
-        return None
 
 
 class EngineTab(ttk.Frame):
@@ -208,9 +197,9 @@ class EngineTab(ttk.Frame):
         return engine_mod.EngineConfig(
             trigger_vk=self.cap_trigger.vk,
             toggle_vk=self.cap_toggle.vk,
-            rate=_num_or_none(self.var_rate) or 1.0,
-            scale_x=_num_or_none(self.var_sx),
-            scale_y=_num_or_none(self.var_sy),
+            rate=common.num_or_none(self.var_rate) or 1.0,
+            scale_x=common.num_or_none(self.var_sx),
+            scale_y=common.num_or_none(self.var_sy),
             window_filter=self.var_window.get().strip(),
             only_in_window=bool(self.var_only_window.get()),
         )

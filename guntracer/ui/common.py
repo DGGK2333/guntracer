@@ -179,11 +179,5 @@ def action_row(master, specs: Sequence[Tuple[str, str, Callable]]) -> ttk.Frame:
     return frame
 
 
-def key_capture(master, vk: int, on_change) -> "ttk.Frame":
-    from .widgets import KeyCapture
-
-    return KeyCapture(master, vk=vk, on_change=on_change)
-
-
 def vk_text(vk: int) -> str:
     return engine.vk_name(vk)
