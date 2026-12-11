@@ -24,6 +24,7 @@ from typing import Callable, Dict, List, Optional, Sequence
 
 from .core.gain import Gain
 from .core.macro import playback_steps
+from .core.pipeline import BuildPlan, build_from_plan
 
 # ---------------------------------------------------------------- Win32
 
@@ -199,7 +200,10 @@ class RecoilEngine:
 
     def __init__(self, macro: dict, cfg: EngineConfig,
                  on_state: Optional[Callable[[EngineStats], None]] = None,
-                 on_log: Optional[Callable[[str], None]] = None):
+                 on_log: Optional[Callable[[str], None]] = None,
+                 plan: Optional[BuildPlan] = None):
+        self.plan = plan                    # 有配方才能做精确重算
+        self.exact = plan is not None
         self.macro = macro
         self.cfg = cfg
         self._on_state = on_state
@@ -228,8 +232,18 @@ class RecoilEngine:
         base_y = float(scale_y) if scale_y else float(self.macro.get("moveScaleY", 1.0))
         gain.validate(base_x, base_y)
         eff_x, eff_y = gain.effective(base_x, base_y)
-        shots = playback_steps(self.macro, eff_x, eff_y,
-                              rate if rate and rate > 0 else self.cfg.rate)
+        eff_rate = rate if rate and rate > 0 else self.cfg.rate
+
+        if self.plan is not None:
+            # 精确：按像素重算分段（与制作页同一条路径）。
+            # 近似做法（旧计数 × 缩放比再截断）在小缩放下会把 1~3 的段值全部抹平。
+            rebuilt = build_from_plan(self.plan, eff_x, eff_y,
+                                      str(self.macro.get("name", "macro")))
+            shots = playback_steps(rebuilt.macro, None, None, eff_rate)
+            self._rebuilt = rebuilt
+        else:
+            self._rebuilt = None
+            shots = playback_steps(self.macro, eff_x, eff_y, eff_rate)
         with self._lock:
             self._shots = shots
             self.effective_scale = (eff_x, eff_y)

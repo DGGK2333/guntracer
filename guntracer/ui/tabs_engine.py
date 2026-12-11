@@ -208,7 +208,8 @@ class EngineTab(ttk.Frame):
         try:
             cfg = self._build_config()
             eff = engine.apply_gain(self._gain(), cfg.scale_x, cfg.scale_y, cfg.rate)
-            self.app.log(f"引擎倍率实时更新 → X={eff[0]:.4g} Y={eff[1]:.4g}", "ok")
+            mode = "精确重算（与制作页一致）" if engine.exact else "近似（缺像素配方）"
+            self.app.log(f"引擎倍率实时更新 → X={eff[0]:.4g} Y={eff[1]:.4g} · {mode}", "ok")
         except (ValueError, ZeroDivisionError) as exc:
             self.app.log(f"倍率未生效：{exc}", "warn")
 
@@ -385,6 +386,7 @@ class EngineTab(ttk.Frame):
             return
         try:
             macro = store.load_macro(record.json_path)
+            plan = self.app.library.plan_for(name)
             cfg = self._build_config()
             self.app.cfg.gain_y = cfg.gain_y
             self.app.cfg.gain_x = cfg.gain_x
@@ -396,7 +398,12 @@ class EngineTab(ttk.Frame):
             self.app.cfg.save()
 
             self.app.engine = engine_mod.RecoilEngine(
-                macro, cfg, on_state=self._on_state, on_log=lambda m: self.after(0, lambda: self.app.log(m)))
+                macro, cfg, on_state=self._on_state,
+                on_log=lambda m: self.after(0, lambda: self.app.log(m)),
+                plan=plan)
+            if plan is None:
+                self.app.log("这个宏没有像素配方：实时调参为近似值。"
+                             "重新生成一次后即可精确跟随", "warn")
             self.app.engine.start()
             self.btn_start.configure(state="disabled")
             self.btn_stop.configure(state="normal")
@@ -489,7 +496,9 @@ class EngineTab(ttk.Frame):
         def worker() -> None:
             try:
                 macro = store.load_macro(record.json_path)
-                engine = engine_mod.RecoilEngine(macro, self._build_config())
+                engine = engine_mod.RecoilEngine(
+                    macro, self._build_config(),
+                    plan=self.app.library.plan_for(record.name))
                 result = engine.benchmark(12)
                 self.after(0, lambda: self._bench_done(result))
             except Exception as exc:  # noqa: BLE001

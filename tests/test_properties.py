@@ -343,6 +343,56 @@ def _():
     assert json.dumps(build.macro, sort_keys=True) == before
 
 
+@prop("INV-30 引擎实时调参必须与「用同样倍率重新生成」逐发一致")
+def _():
+    from guntracer import engine as E
+    from guntracer.core.gain import Gain
+
+    base = pipeline.Options(rpm=900, name="exact", scale_x=1.0, scale_y=1.0)
+    gen = pipeline.generate([EXAMPLE], base)
+    assert gen.plan is not None, "生成时必须留下像素配方"
+
+    cases = ((0.668, 2.475), (0.5, 1.0), (1.3, 2.475), (0.75, 1.6), (0.9, 2.0))
+    for fy, ratio in cases:
+        gain = Gain(y_factor=fy, lock=True, ratio=ratio)
+        try:
+            regen = pipeline.generate([EXAMPLE], pipeline.Options(
+                rpm=900, name="exact", scale_x=1.0, scale_y=1.0, gain=gain))
+            regen_err = None
+        except RuntimeError as exc:
+            regen, regen_err = None, str(exc)
+
+        try:
+            eng = E.RecoilEngine(gen.macro,
+                                 E.EngineConfig(trigger_vk=0x7B, gain_y=fy, lock=True,
+                                                x_ratio=ratio),
+                                 plan=gen.plan)
+            eng_err = None
+        except RuntimeError as exc:
+            eng, eng_err = None, str(exc)
+
+        # 稀疏可达集下确实可能无解，但两边必须同时失败——不能一边成功一边失败
+        assert (regen is None) == (eng is None), (fy, ratio, regen_err, eng_err)
+        if regen is None:
+            continue
+        played = [(sum(s.dx for s in shot), sum(s.dy for s in shot)) for shot in eng._shots]
+        target = [(row.cx, row.cy) for row in regen.build.rows]
+        assert played == target, (fy, ratio, played[:3], target[:3])
+
+
+@prop("INV-31 没有像素配方时退回近似，且必须标记为非精确")
+def _():
+    from guntracer import engine as E
+    from guntracer.core.gain import Gain
+
+    build = M.build_macro([3] * 5, [4] * 5, "noplan", 600, 1.0, 1.0, 3)
+    M.verify_macro(build, 6)
+    eng = E.RecoilEngine(build.macro, E.EngineConfig(trigger_vk=0x7B))
+    assert eng.exact is False, "无配方时必须标记为非精确"
+    eng.apply_gain(Gain(y_factor=0.5, lock=True, ratio=1.0))
+    assert eng.exact is False
+
+
 @prop("INV-01 时间轴零误差：W/speed 精确等于 60000/rpm")
 def _():
     r = rng(1)

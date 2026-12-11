@@ -17,6 +17,54 @@ from .detect import Detection, Dot
 
 
 @dataclass
+class BuildPlan:
+    """一条弹道的「配方」：逐发像素位移 + 时间轴参数。
+
+    有了它就能在**任意缩放**下重算出与第一页一模一样的宏——因为计数是从像素乘缩放
+    再累计取整得来的，而不是拿旧计数去乘缩放比（后者会叠加截断误差，
+    小缩放时甚至把段值全部抹成同一个数）。
+    """
+
+    deltas: List[Tuple[float, float]]
+    rpm: float
+    segments: int
+    min_wait: float = macro_mod.DEFAULT_MIN_WAIT
+    cap: int = macro_mod.DEFAULT_MAX_SEGMENTS
+    trigger_vk: int = 1
+
+    def as_dict(self) -> dict:
+        return {"deltas": [[round(dx, 6), round(dy, 6)] for dx, dy in self.deltas],
+                "rpm": self.rpm, "segments": self.segments,
+                "min_wait": self.min_wait, "cap": self.cap,
+                "trigger_vk": self.trigger_vk}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "BuildPlan":
+        deltas = [(float(a), float(b)) for a, b in data.get("deltas", [])]
+        if len(deltas) < 1:
+            raise ValueError("配方里没有像素位移")
+        return cls(deltas=deltas, rpm=float(data["rpm"]),
+                   segments=int(data["segments"]),
+                   min_wait=float(data.get("min_wait", macro_mod.DEFAULT_MIN_WAIT)),
+                   cap=int(data.get("cap", macro_mod.DEFAULT_MAX_SEGMENTS)),
+                   trigger_vk=int(data.get("trigger_vk", 1)))
+
+
+def build_from_plan(plan: BuildPlan, scale_x: float, scale_y: float, name: str) -> macro_mod.MacroBuild:
+    """按配方与给定缩放重算宏（第一页生成与引擎实时调参共用这一条路径）。"""
+    if scale_x <= 0 or scale_y <= 0:
+        raise ValueError("缩放必须大于 0")
+    cx = macro_mod.cum_round([dx * scale_x for dx, _ in plan.deltas])
+    cy = macro_mod.cum_round([dy * scale_y for _, dy in plan.deltas])
+    build = macro_mod.build_macro(cx, cy, name, plan.rpm, scale_x, scale_y,
+                                 plan.segments, plan.min_wait, plan.cap)
+    macro_mod.verify_macro(build, len(plan.deltas) + 1)
+    build.macro["key"] = int(plan.trigger_vk)
+    build.macro["key1"] = int(plan.trigger_vk)
+    return build
+
+
+@dataclass
 class Options:
     rpm: float = 700.0
     name: str = ""
@@ -45,6 +93,7 @@ class Generation:
     notes: List[str] = field(default_factory=list)
     preview: Optional[np.ndarray] = None          # BGR 标注图
     paths: dict = field(default_factory=dict)
+    plan: Optional[BuildPlan] = None              # 逐发像素位移，供任意缩放重算
 
     @property
     def macro(self) -> dict:
@@ -148,14 +197,13 @@ def generate(images: Sequence[str], opts: Options,
     # 倍率折进缩放，而不是回放时再乘：这样 DP 会按新缩放重解段值，
     # Σint(值×缩放) == 该发计数 依旧逐发精确；回放时再乘会累积截断误差。
     scale_x, scale_y = opts.gain.effective(opts.scale_x, opts.scale_y)
-    cx, cy, _px = compute_offsets(dots, scale_x, scale_y)
     name = opts.name.strip() or _default_name(images[0], opts.rpm)
 
-    build = macro_mod.build_macro(cx, cy, name, opts.rpm, scale_x, scale_y,
-                                 seg, opts.min_wait, opts.cap)
-    macro_mod.verify_macro(build, len(dots))
-    build.macro["key"] = int(opts.trigger_vk)
-    build.macro["key1"] = int(opts.trigger_vk)
+    # 逐发像素位移 = 配方；计数从这里按缩放重算，引擎实时调参也用同一份配方
+    px = [(dots[i].x - dots[i + 1].x, dots[i].y - dots[i + 1].y) for i in range(len(dots) - 1)]
+    plan = BuildPlan(deltas=px, rpm=opts.rpm, segments=seg, min_wait=opts.min_wait,
+                     cap=opts.cap, trigger_vk=opts.trigger_vk)
+    build = build_from_plan(plan, scale_x, scale_y, name)
 
     notes = list(build.notes)
     notes.append(f"射速 {opts.rpm:g} / 周期 {interval:.3f}ms → 段数 {seg}"
@@ -174,7 +222,7 @@ def generate(images: Sequence[str], opts: Options,
     return Generation(
         name=name, rpm=opts.rpm, options=opts, detection=base, dots=dots,
         build=build, images=list(images), warnings=warnings, notes=notes,
-        preview=preview,
+        preview=preview, plan=plan,
     )
 
 

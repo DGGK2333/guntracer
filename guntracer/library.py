@@ -15,6 +15,7 @@ from typing import Dict, List, Optional
 
 from . import config as paths
 from .core import store
+from .core.pipeline import BuildPlan
 
 
 @dataclass
@@ -80,8 +81,20 @@ class Library:
             "blocks": len(gen.build.rows),
             "trigger_vk": int(gen.macro.get("key", 0) or 0),
             "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+            # 配方：引擎实时调参时按像素重算，才能和第一页重生成的结果完全一致
+            "plan": gen.plan.as_dict() if gen.plan else None,
         }
         self.save()
+
+    def plan_for(self, name: str):
+        """取回该宏的像素配方（老宏没有的话返回 None）。"""
+        data = (self._meta.get(name) or {}).get("plan")
+        if not data:
+            return None
+        try:
+            return BuildPlan.from_dict(data)
+        except (KeyError, TypeError, ValueError):
+            return None
 
     def update_meta(self, name: str, **kwargs) -> None:
         entry = self._meta.setdefault(name, {})

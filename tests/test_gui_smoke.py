@@ -197,6 +197,16 @@ def main() -> int:
         check(abs(after - before * 1.5) < 1e-6,
               f"运行中改倍率即时生效（{before:.4g} -> {after:.4g}）")
         check(app.engine.running, "改倍率后引擎仍在运行，无需重启")
+        # 精确性：界面里改倍率的结果必须与重新生成一致
+        app.engine.apply_gain(eng._gain(), None, None, None)
+        played = [(sum(x.dx for x in sh), sum(x.dy for x in sh)) for sh in app.engine._shots]
+        from guntracer.core import pipeline as pl
+        regen = pl.generate([EXAMPLE], pl.Options(rpm=900, name="t_reg",
+                                                 scale_x=1.0, scale_y=1.0,
+                                                 gain=eng._gain()))
+        check(played == [(r.cx, r.cy) for r in regen.build.rows],
+              "实时改倍率与重新生成逐发一致")
+        check(app.engine.exact is True, "该宏带像素配方，调参为精确模式")
         eng._stop()
         app.update()
 
