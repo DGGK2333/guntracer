@@ -74,9 +74,13 @@ def imread_unicode(path: str) -> Optional[np.ndarray]:
     return cv2.imdecode(data, cv2.IMREAD_COLOR)
 
 
-def imwrite_unicode(path: str, image: np.ndarray) -> bool:
+def imwrite_unicode(path: str, image: np.ndarray, compression: int = 1) -> bool:
     ext = "." + path.rsplit(".", 1)[-1].lower() if "." in path else ".png"
-    ok, buf = cv2.imencode(ext, image)
+    params = []
+    if ext in (".png",):
+        # 默认压缩级别 3 对一张标注图毫无必要，级别 1 快一倍多、肉眼无差
+        params = [cv2.IMWRITE_PNG_COMPRESSION, compression]
+    ok, buf = cv2.imencode(ext, image, params)
     if not ok:
         return False
     buf.tofile(path)
@@ -89,12 +93,15 @@ def radius_consensus(radii: Sequence[float], tol: float = 0.35) -> Tuple[float, 
     不写死像素半径：sr3m 的孔只有 4.0，别的枪 5~6，绝对阈值必然误伤某一类。
     """
     rs = sorted(radii)
-    best: List[float] = []
-    for seed in rs:
-        grp = [r for r in rs if abs(r - seed) <= tol * max(seed, 1e-6)]
-        if len(grp) > len(best):
-            best = grp
-    return (best[0], best[-1]) if best else (0.0, 0.0)
+    if not rs:
+        return (0.0, 0.0)
+    arr = np.asarray(rs, dtype=np.float64)
+    # |rᵢ − rⱼ| ≤ 0.35·max(rᵢ, ε) 的簇大小；取第一个最大簇（与原逐个种子、严格大于的比较等价）
+    close = np.abs(arr[:, None] - arr[None, :]) <= tol * np.maximum(arr[:, None], 1e-6)
+    sizes = close.sum(axis=1)
+    best = close[int(np.argmax(sizes))]
+    grp = arr[best]
+    return (float(grp[0]), float(grp[-1]))
 
 
 def _sort_bottom_up(dots: List[Dot]) -> List[Dot]:
@@ -165,29 +172,75 @@ def detect_green(
 
     # Voronoi + 加权 Lloyd 迭代做亚像素质心（粘连点也不互相拽偏）。
     # 归属半径必须设上限：糊块/文字形的几百个像素若都算给最近的孔，质心会被拖走 2~4 像素。
+    #
+    # 实现上的关键：**按中心逐个布尔索引再 sum** 会退化成 O(中心数 × 迭代数) 次小数组调用，
+    # 实测 9370 次 sum 占了 60% 的时间（全是调用开销，不是计算）。
+    # 这里改成一次 argmin + bincount 分组：语义完全相同（同一批像素、同一组权重、
+    # 同样的 >=15 门限），但是 O(迭代数) 次向量化调用。
     ys, xs = np.nonzero(mask)
-    w_all = (hsv[:, :, 2].astype(np.float64) * (hsv[:, :, 1].astype(np.float64) / 255.0))[ys, xs]
     P = np.stack([xs, ys], axis=1).astype(np.float64)
+    # 只对掩膜内的像素算权重（原式对整幅图乘完再索引，白算 12 万像素）
+    w_all = (hsv[ys, xs, 2].astype(np.float64) * (hsv[ys, xs, 1].astype(np.float64) / 255.0))
+    n_pix = len(P)
     centers = np.array([[p[0], p[1]] for p in peaks], dtype=np.float64)
+    n_center = len(centers)
     cap2 = max(keep_hi * 1.6, 6.0) ** 2
-    row = np.arange(len(P))
-    lab = np.full(len(P), -1, dtype=np.int32)
-    for _ in range(6):
-        d2 = ((P[:, None, :] - centers[None, :, :]) ** 2).sum(axis=2)
-        lab = d2.argmin(axis=1)
-        lab[d2[row, lab] > cap2] = -1
-        for j in range(len(centers)):
-            sel = lab == j
-            if sel.sum() >= 15:
-                ww = w_all[sel]
-                centers[j] = [
-                    (P[sel, 0] * ww).sum() / ww.sum(),
-                    (P[sel, 1] * ww).sum() / ww.sum(),
-                ]
+    row = np.arange(n_pix)
+    lab = np.full(n_pix, -1, dtype=np.int32)
+    prev_lab = None
+    d2 = np.empty((n_pix, n_center), dtype=np.float64)
+    tmp = np.empty((n_pix, n_center), dtype=np.float64)
 
+    for _ in range(6):
+        # 必须保留「先减再平方」的直接形式：展开成 |p|²−2p·c+|c|² 虽然少一层临时数组，
+        # 但 P_sq 量级达 3×10⁵，与相邻中心的距离差只有 ~1，抵消误差会把边界像素判给邻居
+        # （实测 sr3m1 的第 11、12 点簇面积各差 1 个像素，坐标漂 0.034px）。
+        # dx² + dy² 逐元素相加，与 ((P−C)**2).sum(axis=2) 逐位相同
+        # （2 个元素求和没有重排空间），但省掉 (N,k,2) 的三维临时数组。
+        np.subtract(P[:, 0:1], centers[None, :, 0], out=d2)
+        d2 *= d2
+        np.subtract(P[:, 1:2], centers[None, :, 1], out=tmp)
+        tmp *= tmp
+        d2 += tmp
+        nearest = d2.argmin(axis=1)
+        keep = d2[row, nearest] <= cap2
+        lab = np.where(keep, nearest, -1)
+
+        # 质心用「按标签稳定排序 + 连续切片求和」：
+        #   * 稳定排序保证组内像素顺序与原始布尔索引完全一致
+        #   * 连续切片的 .sum() 与原来的 P[sel].sum() 走同一条成对求和路径 → 逐位相同
+        #     （改用 bincount 会因累加顺序不同，实测让 sr3m1 的第 10 点漂 0.034px）
+        order = np.argsort(lab, kind="stable")
+        lab_sorted = lab[order]
+        w_sorted = w_all[order]
+        x_sorted = P[order, 0]
+        y_sorted = P[order, 1]
+        counts = np.bincount(lab_sorted[lab_sorted >= 0], minlength=n_center)
+        # 排序后 -1（被丢弃的像素）在最前，组起点要整体后移这么多位
+        neg = int(n_pix - int(counts.sum()))
+        starts = neg + np.concatenate(([0], np.cumsum(counts)[:-1]))
+        new_centers = centers.copy()
+        for j in range(n_center):
+            cnt = int(counts[j])
+            if cnt < 15:
+                continue
+            lo = int(starts[j])
+            hi = lo + cnt
+            ww = w_sorted[lo:hi]
+            new_centers[j, 0] = (x_sorted[lo:hi] * ww).sum() / ww.sum()
+            new_centers[j, 1] = (y_sorted[lo:hi] * ww).sum() / ww.sum()
+
+        # 标签分配一旦不变，质心就是同一个不动点，后续迭代可以证明结果相同，直接停
+        if prev_lab is not None and np.array_equal(lab, prev_lab):
+            centers = new_centers
+            break
+        prev_lab = lab
+        centers = new_centers
+
+    areas = np.bincount(lab[lab >= 0], minlength=n_center) if n_pix else np.zeros(n_center, int)
     dots: List[Dot] = []
-    for j in range(len(centers)):
-        area = int((lab == j).sum())
+    for j in range(n_center):
+        area = int(areas[j])
         r = float(np.sqrt(area / math.pi)) if area > 0 else 0.0
         dots.append(Dot(x=float(centers[j][0]), y=float(centers[j][1]), r=r, area=area))
 

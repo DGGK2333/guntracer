@@ -187,6 +187,7 @@ class ImageCanvas(ttk.Frame):
 
         self._image: Optional[Image.Image] = None
         self._photo: Optional[ImageTk.PhotoImage] = None
+        self._cached_key = None
         self._zoom = 1.0
         self._ox = 0.0
         self._oy = 0.0
@@ -224,6 +225,7 @@ class ImageCanvas(ttk.Frame):
         rgb = array[:, :, ::-1] if array.ndim == 3 else array
         self._image = Image.fromarray(rgb)
         self._photo_size = None
+        self._cached_key = None
         if fit:
             self.fit()
         else:
@@ -282,6 +284,7 @@ class ImageCanvas(ttk.Frame):
     def redraw(self) -> None:
         self.canvas.delete("all")
         if self._image is None:
+            self._cached_key = None
             self.canvas.create_text(
                 max(self.canvas.winfo_width(), 200) / 2,
                 max(self.canvas.winfo_height(), 200) / 2,
@@ -291,15 +294,20 @@ class ImageCanvas(ttk.Frame):
 
         iw, ih = self._image.size
         size = (max(1, int(iw * self._zoom)), max(1, int(ih * self._zoom)))
-        resample = Image.NEAREST if self._zoom >= 1.5 else Image.BILINEAR
-        scaled = self._image.resize(size, resample)
-        self._photo = ImageTk.PhotoImage(scaled)
+        # 底图缓存：拖动/加点时只有覆盖层变，缩放后的位图与 PhotoImage 不该每帧重建。
+        # 原来每帧要 resize + 转 Tk 位图（≈5.4ms），缓存后只剩几个 create_oval（≈0.05ms）。
+        key = (size, round(self._ox, 2), round(self._oy, 2))
+        if self._cached_key != key or self._photo is None:
+            resample = Image.NEAREST if self._zoom >= 1.5 else Image.BILINEAR
+            self._photo = ImageTk.PhotoImage(self._image.resize(size, resample))
+            self._cached_key = key
         self.canvas.create_image(self._ox, self._oy, image=self._photo, anchor="nw")
         self._photo_size = size
 
         pts = [self._to_canvas(p[0], p[1]) for p in self._points]
-        for i in range(len(pts) - 1):
-            self.canvas.create_line(*pts[i], *pts[i + 1], fill="#f7b731", width=1)
+        if len(pts) > 1:
+            flat = [c for p in pts for c in p]
+            self.canvas.create_line(*flat, fill="#f7b731", width=1)
         for i, (cx, cy) in enumerate(pts):
             self.canvas.create_oval(cx - 5, cy - 5, cx + 5, cy + 5,
                                     outline="#ffffff", width=1, fill="#e35d6a")

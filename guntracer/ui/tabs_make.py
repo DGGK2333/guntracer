@@ -505,8 +505,9 @@ class MakeTab(ttk.Frame):
             return
 
         base_dir = os.path.dirname(os.path.abspath(path))
-        done, failed = 0, []
-        self.app.log(f"批量开始：{len(entries)} 条 · 清单 {os.path.basename(path)}")
+        out_dir = self.app.cfg.resolved_out_dir()
+        jobs = []
+        failed = []
         for filename, item in entries.items():
             if str(filename).startswith("_"):
                 continue
@@ -519,21 +520,43 @@ class MakeTab(ttk.Frame):
             if not os.path.isfile(image):
                 failed.append((filename, "图片不存在"))
                 continue
-            try:
-                opts = self._build_options()
-                opts.rpm = float(rpm)
-                stem = os.path.splitext(os.path.basename(image))[0].replace(" ", "_")
-                opts.name = quickinput.sanitize_name(custom or f"{stem}_{float(rpm):g}")
-                gen = pipeline.generate([image], opts)
-                pipeline.write_outputs(gen, self.app.cfg.resolved_out_dir())
-                self.app.library.set_out_dir(self.app.cfg.resolved_out_dir())
-                self.app.library.record_generation(gen)
+            opts = self._build_options()
+            opts.rpm = float(rpm)
+            stem = os.path.splitext(os.path.basename(image))[0].replace(" ", "_")
+            opts.name = quickinput.sanitize_name(custom or f"{stem}_{float(rpm):g}")
+            jobs.append(([image], opts))
+
+        if not jobs:
+            self.app.log(f"批量无可处理条目：失败 {len(failed)}", "warn")
+            for filename, why in failed:
+                self.app.log(f"  跳过 {filename}: {why}", "warn")
+            return
+
+        self.app.log(f"批量开始：{len(jobs)} 条待生成（多进程并行）· 清单 {os.path.basename(path)}")
+        self.configure(cursor="watch")
+        try:
+            results = pipeline.generate_batch(jobs, out_dir)
+        finally:
+            self.configure(cursor="")
+
+        done = 0
+        for result in results:
+            if result.get("ok"):
                 done += 1
-                self.app.log(f"  ✓ {filename} → {gen.name} · {gen.build.real_rpm:.1f} 发/分", "ok")
-            except Exception as exc:  # noqa: BLE001
-                failed.append((filename, str(exc)))
-                self.app.log(f"  ✗ {filename}: {exc}", "error")
-            self.app.update_idletasks()   # 大批量时别让窗口假死
+                self.app.log(f"  ✓ {result['image']} → {result['name']} · "
+                             f"{result['rpm']:.1f} 发/分", "ok")
+                for warn in result.get("warnings", [])[:3]:
+                    self.app.log(f"    ! {warn}", "warn")
+            else:
+                failed.append((result.get("name", "?"), result.get("error", "未知错误")))
+                self.app.log(f"  ✗ {result.get('name')}: {result.get('error')}", "error")
+
+        # 进程池里拿不回 Generation 对象，按名字补登记元数据，宏库才能显示射速与源图
+        for result in results:
+            if result.get("ok"):
+                self.app.library.update_meta(
+                    result["name"], rpm=result["rpm"], image=result["image"],
+                    blocks=result["blocks"], segments=result["segments"])
 
         self.app.log(f"批量结束：成功 {done}，失败 {len(failed)}",
                      "ok" if done else "warn")

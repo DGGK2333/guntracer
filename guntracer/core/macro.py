@@ -16,6 +16,7 @@
 """
 
 import copy
+from bisect import bisect_left, bisect_right
 import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -94,11 +95,26 @@ def cum_round(vals: Sequence[float]) -> List[int]:
 
 def attainable(scale: float, upto: int) -> Dict[int, int]:
     """count -> 反查用的整数数值 p（保证 p 尽量是本来像素量）。"""
+    return _attainable(float(scale), int(upto))
+
+
+_ATTAINABLE_CACHE: Dict[Tuple[float, int], Dict[int, int]] = {}
+
+
+def _attainable(scale: float, upto: int) -> Dict[int, int]:
+    # 键用原始 float（不四舍五入）：int(p*scale) 对 scale 的末位敏感，改一点点就会换结果
+    key = (scale, upto)
+    cached = _ATTAINABLE_CACHE.get(key)
+    if cached is not None:
+        return cached
     table: Dict[int, int] = {}
-    for p in range(0, int(upto) + 2):
+    for p in range(0, upto + 2):
         c = int(p * scale)
         if c not in table:
             table[c] = p
+    if len(_ATTAINABLE_CACHE) > 256:      # 缓存只做复用，不追求无限命中
+        _ATTAINABLE_CACHE.clear()
+    _ATTAINABLE_CACHE[key] = table
     return table
 
 
@@ -126,36 +142,55 @@ def split_count(c: int, n: int, table: Dict[int, int]) -> List[Tuple[int, int]]:
 
     INF = float("inf")
     maxc = cands[-1]
-    dp = {0: 0.0}
-    pars: List[Dict[int, Tuple[int, int]]] = []
+    # 代价查表用定长数组（去掉 dict 哈希），但**状态遍历顺序**必须复现原 dict 的插入顺序：
+    # order_linear 在代价打平时按输入顺序决胜，遍历顺序一变段序就跟着变。
+    # 所以额外维护一条有序活动表 order，新状态只在首次出现时追加——与原实现插入 dict 的时机相同。
+    #
+    # 内层不再「遍历全部候选再用两个 if 筛掉」，而是用二分直接定位可行区间：
+    #   ns = s+k <= A            → k <= A-s
+    #   A-ns <= left*maxc        → k >= A-s-left*maxc
+    # 可行区间内仍按 k 升序逐个尝试，被考虑到的转移序列与原实现逐项相同。
+    dp = [INF] * (A + 1)
+    dp[0] = 0.0
+    order = [0]
+    back_sum: List[List[int]] = []
+    back_k: List[List[int]] = []
     for i in range(n):
-        ndp: Dict[int, float] = {}
-        par: Dict[int, Tuple[int, int]] = {}
         left = n - i - 1
-        for s, base in dp.items():
-            for k in cands:
+        ndp = [INF] * (A + 1)
+        par = [-1] * (A + 1)
+        pk = [-1] * (A + 1)
+        next_order: List[int] = []
+        span = left * maxc
+        for s in order:
+            hi = bisect_right(cands, A - s)
+            lo = bisect_left(cands, A - s - span)
+            if lo >= hi:
+                continue
+            for idx in range(lo, hi):
+                k = cands[idx]
                 ns = s + k
-                if ns > A:
-                    break
-                if A - ns > left * maxc:
-                    continue
-                cost = base + (k - target) ** 2
-                if cost < ndp.get(ns, INF) - 1e-12:
+                cost = dp[s] + (k - target) ** 2
+                if cost < ndp[ns] - 1e-12:
+                    if ndp[ns] == INF:
+                        next_order.append(ns)
                     ndp[ns] = cost
-                    par[ns] = (s, k)
-        if not ndp:
+                    par[ns] = s
+                    pk[ns] = k
+        if not next_order:
             raise RuntimeError(f"计数 {c} 拆 {n} 段无解（候选上限 {cap}）")
-        dp, pars = ndp, pars + [par]
+        dp, order = ndp, next_order
+        back_sum.append(par)
+        back_k.append(pk)
 
-    if A not in dp:
+    if dp[A] == INF:
         raise RuntimeError(f"计数 {c} 拆 {n} 段凑不齐")
 
     counts: List[int] = []
     s = A
     for i in range(n - 1, -1, -1):
-        ps, k = pars[i][s]
-        counts.append(k)
-        s = ps
+        counts.append(back_k[i][s])
+        s = back_sum[i][s]
     counts.reverse()
 
     parts = [(sign * k, sign * table[k]) for k in counts]
@@ -280,17 +315,29 @@ def build_macro(
     macro["moveScaleY"] = float(scale_y)
     macro["actions"] = []
 
+    # 同一条弹道上相邻两发的补偿量高度重复（同一把枪往往连续几发都是 ±2/±3），
+    # 而 split_count 是这条链上最贵的一步。按 (axis, count) 记忆化，结果完全相同。
+    cache_x: Dict[int, List[Tuple[int, int]]] = {}
+    cache_y: Dict[int, List[Tuple[int, int]]] = {}
+
     rows: List[BlockRow] = []
     for idx, (cxi, cyi) in enumerate(zip(cx, cy), 1):
-        sxp = split_count(int(cxi), segments, tx)
-        syp = split_count(int(cyi), segments, ty)
+        key_x, key_y = int(cxi), int(cyi)
+        sxp = cache_x.get(key_x)
+        if sxp is None:
+            sxp = split_count(key_x, segments, tx)
+            cache_x[key_x] = sxp
+        syp = cache_y.get(key_y)
+        if syp is None:
+            syp = split_count(key_y, segments, ty)
+            cache_y[key_y] = syp
         body: List[dict] = [{"max": waits[0], "min": waits[0], "type": WAIT_TYPE}]
         for k in range(segments):
             body.append({"move": True, "type": MOVE_TYPE, "x": int(sxp[k][1]), "y": int(syp[k][1])})
             body.append({"max": waits[k + 1], "min": waits[k + 1], "type": WAIT_TYPE})
         macro["actions"].append({"max": 1, "min": 1, "next": body, "type": BLOCK_TYPE})
         rows.append(BlockRow(
-            idx=idx, cx=int(cxi), cy=int(cyi),
+            idx=idx, cx=key_x, cy=key_y,
             x_counts=[p[0] for p in sxp], y_counts=[p[0] for p in syp],
             x_vals=[p[1] for p in sxp], y_vals=[p[1] for p in syp],
         ))
