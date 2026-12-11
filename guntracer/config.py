@@ -1,0 +1,86 @@
+# -*- coding: utf-8 -*-
+"""配置持久化。所有字段都有默认值，读坏了的文件不会阻断启动。"""
+
+import json
+import os
+from dataclasses import dataclass, field, asdict
+from typing import List
+
+from . import paths
+
+DEFAULT_SCALE_X = 1.7
+DEFAULT_SCALE_Y = 0.7
+DEFAULT_MIN_WAIT = 8.0
+DEFAULT_MAX_SEGMENTS = 8
+
+
+@dataclass
+class Config:
+    quickinput_dir: str = ""
+    out_dir: str = ""
+    scale_x: float = DEFAULT_SCALE_X
+    scale_y: float = DEFAULT_SCALE_Y
+    min_wait: float = DEFAULT_MIN_WAIT
+    max_segments: int = DEFAULT_MAX_SEGMENTS
+    theme: str = "tokyo-night-dark"
+    detection_mode: str = "green"
+    expected_dots: int = 0            # 0 = 自动
+    default_rpm: float = 700.0
+    default_name_prefix: str = "gun"
+    engine_trigger_vk: int = 1        # 1 = 鼠标左键
+    engine_toggle_vk: int = 0x77      # F8
+    engine_window_filter: str = ""
+    engine_rate: float = 1.0
+    engine_only_in_window: bool = False
+    install_backup: bool = True
+    recent_images: List[str] = field(default_factory=list)
+
+    # ---- 派生 ----
+    def resolved_out_dir(self) -> str:
+        return self.out_dir or paths.macros_dir()
+
+    def remember_image(self, path: str, limit: int = 12) -> None:
+        path = os.path.abspath(path)
+        self.recent_images = [p for p in self.recent_images if os.path.abspath(p) != path]
+        self.recent_images.insert(0, path)
+        del self.recent_images[limit:]
+
+    # ---- 存取 ----
+    @classmethod
+    def load(cls, path: str = None) -> "Config":
+        path = path or paths.config_path()
+        cfg = cls()
+        try:
+            with open(path, encoding="utf-8") as f:
+                raw = json.load(f)
+        except (OSError, ValueError):
+            return cfg
+        if not isinstance(raw, dict):
+            return cfg
+        for key, value in raw.items():
+            if not hasattr(cfg, key):
+                continue
+            current = getattr(cfg, key)
+            try:
+                if isinstance(current, bool):
+                    value = bool(value)
+                elif isinstance(current, int) and not isinstance(current, bool):
+                    value = int(value)
+                elif isinstance(current, float):
+                    value = float(value)
+                elif isinstance(current, list):
+                    value = [str(v) for v in value]
+                else:
+                    value = str(value)
+            except (TypeError, ValueError):
+                continue
+            setattr(cfg, key, value)
+        return cfg
+
+    def save(self, path: str = None) -> None:
+        path = path or paths.config_path()
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(asdict(self), f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        os.replace(tmp, path)

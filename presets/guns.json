@@ -1,0 +1,33 @@
+{
+  "_readme": "批量清单示例。「制作宏」页 → 批量：按 JSON 清单整目录生成。键 = 图片文件名（相对本文件），rpm = 每分发射速；rpm 填错就是错的射速，比段数错更严重，没把握就留 null 让它跳过。可选 name 覆盖宏名。",
+  "_格式": "{\"guns\": {\"图名.png\": {\"rpm\": 600, \"name\": \"akm_600\"}}}；也接受简写 {\"图名.png\": 600}",
+  "guns": {
+    "G3.png": {"rpm": 533},
+    "akm.png": {"rpm": 600},
+    "ar57.png": {"rpm": 900},
+    "ash.png": {"rpm": 500},
+    "ash1.png": {"rpm": 500},
+    "asval.png": {"rpm": null},
+    "k416_880bpm.png": {"rpm": 880},
+    "k437.png": {"rpm": 780},
+    "kc17.png": {"rpm": null},
+    "m14.png": {"rpm": 727},
+    "m250.png": {"rpm": null},
+    "m7 30.png": {"rpm": 649, "name": "M7_649"},
+    "m7.png": {"rpm": 580},
+    "MCX.png": {"rpm": null},
+    "MCX1.png": {"rpm": 870},
+    "MCX2.png": {"rpm": null},
+    "mdr.png": {"rpm": 650},
+    "mk4.png": {"rpm": 870},
+    "mk47.png": {"rpm": 625},
+    "mp71.12.png": {"rpm": null},
+    "qcq17.png": {"rpm": null},
+    "rm277.png": {"rpm": 650},
+    "SCAR.png": {"rpm": 585},
+    "sr3m.png": {"rpm": 747},
+    "sr3m1.png": {"rpm": 747},
+    "SVTH.png": {"rpm": null},
+    "tl0.52.png": {"rpm": null}
+  }
+}

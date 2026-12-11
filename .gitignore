@@ -1,0 +1,18 @@
+# Byte-compiled
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# 构建产物
+build/
+dist/
+*.spec
+
+# 运行期
+*.log
+shot*.png
+.gt_tmp/
+
+# 本地环境
+.venv/
+venv/

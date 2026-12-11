@@ -1,0 +1,339 @@
+# -*- coding: utf-8 -*-
+"""实弹引擎页：内置压枪引擎，不依赖 QuickInput 也能压。"""
+
+import json
+import threading
+import tkinter as tk
+from typing import List, Optional
+
+import ttkbootstrap as ttk
+
+from .. import engine as engine_mod
+from .. import quickinput
+from . import theme
+from .widgets import Card, KeyCapture, StatusDot
+
+
+def _num_or_none(var) -> Optional[float]:
+    text = str(var.get()).strip()
+    if not text:
+        return None
+    try:
+        value = float(text.replace(",", "."))
+        return value if value > 0 else None
+    except ValueError:
+        return None
+
+
+class EngineTab(ttk.Frame):
+    def __init__(self, master, app):
+        super().__init__(master, padding=(8, 8))
+        self.app = app
+        self._names: List[str] = []
+        self._benchmarking = False
+        self._poll_job = None
+
+        self.columnconfigure(0, weight=1)
+        self.columnconfigure(1, weight=1)
+        self.rowconfigure(2, weight=1)
+
+        # --- 宏
+        card_macro = Card(self, "1 · 选择宏")
+        card_macro.grid(row=0, column=0, sticky="new", padx=(0, 8), pady=(0, 8))
+        self.var_macro = tk.StringVar(value="")
+        self.macro_box = ttk.Combobox(card_macro, textvariable=self.var_macro,
+                                      state="readonly", values=[])
+        self.macro_box.bind("<<ComboboxSelected>>", lambda _e: self._on_macro_change())
+        card_macro.add("宏", self.macro_box)
+
+        self.var_macro_info = tk.StringVar(value="没有选中宏")
+        ttk.Label(card_macro, textvariable=self.var_macro_info, style="Muted.TLabel",
+                  wraplength=440, justify="left").grid(
+            row=card_macro._row, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        card_macro._row += 1
+
+        # --- 按键
+        card_key = Card(self, "2 · 按键")
+        card_key.grid(row=1, column=0, sticky="new", padx=(0, 8), pady=(0, 8))
+        self.cap_trigger = KeyCapture(card_key, vk=app.cfg.engine_trigger_vk,
+                                      on_change=self._on_trigger_change)
+        card_key.add("触发键", self.cap_trigger, hint="按住它压枪。默认鼠标左键：按住开火就自动补")
+        self.cap_toggle = KeyCapture(card_key, vk=app.cfg.engine_toggle_vk,
+                                     on_change=self._on_toggle_change)
+        card_key.add("开关热键", self.cap_toggle, hint="按一下暂停/恢复，改键时生效")
+        sync_row = ttk.Frame(card_key)
+        ttk.Button(sync_row, text="把触发键同步进已选宏", bootstyle="secondary-outline",
+                   command=self._sync_trigger_to_macro).pack(fill="x")
+        card_key.add_full(sync_row)
+
+        # --- 运行
+        card_run = Card(self, "3 · 运行")
+        card_run.grid(row=2, column=0, sticky="new", padx=(0, 8))
+        self.var_rate = tk.StringVar(value=f"{app.cfg.engine_rate:g}")
+        card_run.add("速度倍率", ttk.Entry(card_run, textvariable=self.var_rate, width=8),
+                     hint="1.0 = 按宏原射速；宏射速标错了可用它整体缩放")
+
+        self.var_sx = tk.StringVar(value="")
+        self.var_sy = tk.StringVar(value="")
+        card_run.add_row_pair("覆盖X", ttk.Entry(card_run, textvariable=self.var_sx, width=8),
+                              "覆盖Y", ttk.Entry(card_run, textvariable=self.var_sy, width=8))
+        ttk.Label(card_run, text="留空 = 用宏里的缩放；临时救场用，长用还是重生成宏",
+                  style="Muted.TLabel", wraplength=440).grid(
+            row=card_run._row, column=0, columnspan=2, sticky="w")
+        card_run._row += 1
+
+        self.var_window = tk.StringVar(value=app.cfg.engine_window_filter)
+        self.var_only_window = tk.BooleanVar(value=app.cfg.engine_only_in_window)
+        card_run.add("仅限窗口", ttk.Entry(card_run, textvariable=self.var_window))
+        card_run.add_full(ttk.Checkbutton(card_run, text="只在标题含上面文字的窗口激活时压枪",
+                                          variable=self.var_only_window, bootstyle="round-toggle"))
+
+        run_row = ttk.Frame(card_run)
+        self.btn_start = ttk.Button(run_row, text="启动引擎", bootstyle="success",
+                                    command=self._start)
+        self.btn_start.pack(side="left", padx=(0, 6), fill="x", expand=True)
+        self.btn_stop = ttk.Button(run_row, text="停止", bootstyle="danger-outline",
+                                   command=self._stop, state="disabled")
+        self.btn_stop.pack(side="left", fill="x", expand=True)
+        card_run.add_full(run_row)
+
+        self.dot_state = StatusDot(card_run, "未启动", theme.COLOR_MUTED)
+        card_run.add_full(self.dot_state)
+        self.var_live = tk.StringVar(value="")
+        ttk.Label(card_run, textvariable=self.var_live, style="Mono.TLabel").grid(
+            row=card_run._row, column=0, columnspan=2, sticky="w")
+        card_run._row += 1
+
+        # --- 实测
+        card_bench = Card(self, "4 · 实测定时精度")
+        card_bench.grid(row=0, column=1, sticky="new", pady=(0, 8))
+        ttk.Label(card_bench, text="不开触发器，连打一串并量实际间隔。光标会移动，先放到空旷处。",
+                  style="Muted.TLabel", wraplength=440, justify="left").grid(
+            row=card_bench._row, column=0, columnspan=2, sticky="w", pady=(0, 6))
+        card_bench._row += 1
+        self.btn_bench = ttk.Button(card_bench, text="实测 12 发", bootstyle="secondary",
+                                    command=self._benchmark)
+        card_bench.add_full(self.btn_bench)
+        self.var_bench = tk.StringVar(value="还没有实测")
+        ttk.Label(card_bench, textvariable=self.var_bench, style="Mono.TLabel",
+                  justify="left", wraplength=440).grid(
+            row=card_bench._row, column=0, columnspan=2, sticky="w")
+        card_bench._row += 1
+
+        # --- 说明
+        card_tip = Card(self, "说明")
+        card_tip.grid(row=1, column=1, rowspan=2, sticky="new")
+        ttk.Label(card_tip, text=(
+            "· 引擎只做「在按住的瞬间叠加位移」，不改写也不吞掉你的原始点击。\n"
+            "· 局内灵敏度变了就得改宏缩放，否则压不住或压过头。\n"
+            "· 宏内射速与实际不符时，先用速度倍率救急，再回来重生成。\n"
+            "· 可与 QuickInput 同时开，但同一个键会双份补偿——二选一。\n"
+            "· 引擎用手写 SendInput 相对位移，和 QuickInput 宏同一套语义。"
+        ), style="Muted.TLabel", justify="left", wraplength=440).grid(
+            row=0, column=0, columnspan=2, sticky="w")
+
+    # ------------------------------------------------------------ 刷新
+    def refresh(self) -> None:
+        try:
+            records = self.app.library.scan(self.app.qi_root)
+        except Exception:  # noqa: BLE001
+            records = []
+        self._names = [r.name for r in records]
+        self.macro_box.configure(values=self._names)
+        current = self.var_macro.get()
+        if current not in self._names:
+            self.var_macro.set(self._names[0] if self._names else "")
+        self.cap_trigger.set_vk(self.app.cfg.engine_trigger_vk)
+        self.cap_toggle.set_vk(self.app.cfg.engine_toggle_vk)
+        self._on_macro_change()
+
+    def select_macro(self, name: str) -> None:
+        if name and name not in self._names:
+            self.refresh()
+        if name in self._names:
+            self.var_macro.set(name)
+            self._on_macro_change()
+
+    def _selected_record(self):
+        name = self.var_macro.get()
+        for record in self.app.library.scan(self.app.qi_root):
+            if record.name == name:
+                return record
+        return None
+
+    def _on_macro_change(self) -> None:
+        record = self._selected_record()
+        if record is None:
+            self.var_macro_info.set("没有选中宏：先去「宏库」或「制作宏」弄一个")
+            return
+        self.var_macro_info.set(
+            f"{record.rpm:g} 发/分 · {record.blocks} 段 × {record.segments} 分段 · "
+            f"缩放 {record.scale_x:g}/{record.scale_y:g} · 宏内触发键 "
+            f"{engine_mod.vk_name(record.trigger_vk)}")
+
+    # ------------------------------------------------------------ 绑定
+    def _on_trigger_change(self, vk: int) -> None:
+        self.app.cfg.engine_trigger_vk = vk
+        self.app.cfg.save()
+        self.app.log(f"引擎触发键 = {engine_mod.vk_name(vk)}")
+
+    def _on_toggle_change(self, vk: int) -> None:
+        self.app.cfg.engine_toggle_vk = vk
+        self.app.cfg.save()
+        self.app.log(f"开关热键 = {engine_mod.vk_name(vk)}")
+
+    def _sync_trigger_to_macro(self) -> None:
+        record = self._selected_record()
+        if record is None:
+            self.app.log("先选一个宏", "warn")
+            return
+        try:
+            macro = quickinput.load_macro_file(record.json_path)
+            macro = quickinput.set_trigger(macro, self.app.cfg.engine_trigger_vk)
+            with open(record.json_path, "w", encoding="utf-8", newline="\n") as f:
+                json.dump(macro, f, ensure_ascii=False, separators=(",", ":"))
+            self.app.library.update_meta(record.name, trigger_vk=self.app.cfg.engine_trigger_vk)
+            if record.installed and self.app.qi_root:
+                quickinput.install(macro, record.name, self.app.qi_root,
+                                   backup=self.app.cfg.install_backup)
+                self.app.log("已同步并重新安装到 QuickInput", "ok")
+            else:
+                self.app.log("已把触发键写进宏文件（未安装）", "ok")
+            self.refresh()
+        except Exception as exc:  # noqa: BLE001
+            self.app.log(f"同步失败: {exc}", "error")
+
+    # ------------------------------------------------------------ 启停
+    def _build_config(self) -> engine_mod.EngineConfig:
+        return engine_mod.EngineConfig(
+            trigger_vk=self.cap_trigger.vk,
+            toggle_vk=self.cap_toggle.vk,
+            rate=_num_or_none(self.var_rate) or 1.0,
+            scale_x=_num_or_none(self.var_sx),
+            scale_y=_num_or_none(self.var_sy),
+            window_filter=self.var_window.get().strip(),
+            only_in_window=bool(self.var_only_window.get()),
+        )
+
+    def _start(self) -> None:
+        if self.app.engine is not None and self.app.engine.running:
+            return
+        name = self.var_macro.get()
+        if not name:
+            self.app.log("先选一个宏", "error")
+            return
+        record = self._selected_record()
+        if record is None:
+            self.app.log("选中的宏找不到文件", "error")
+            return
+        try:
+            macro = quickinput.load_macro_file(record.json_path)
+            cfg = self._build_config()
+            self.app.cfg.engine_rate = cfg.rate
+            self.app.cfg.engine_window_filter = cfg.window_filter
+            self.app.cfg.engine_only_in_window = cfg.only_in_window
+            self.app.cfg.save()
+
+            self.app.engine = engine_mod.RecoilEngine(
+                macro, cfg, on_state=self._on_state, on_log=lambda m: self.after(0, lambda: self.app.log(m)))
+            self.app.engine.start()
+            self.btn_start.configure(state="disabled")
+            self.btn_stop.configure(state="normal")
+            self.dot_state.set("运行中", theme.COLOR_OK)
+            self.var_live.set("")
+            self.app.log(f"引擎启动 · {name} · 触发键 {engine_mod.vk_name(cfg.trigger_vk)} · "
+                         f"开关 {engine_mod.vk_name(cfg.toggle_vk)}", "ok")
+            self.app.refresh_status()
+            self._start_poll()
+        except Exception as exc:  # noqa: BLE001
+            self.app.log(f"启动失败: {exc}", "error")
+
+    def _stop(self) -> None:
+        if self.app.engine is not None:
+            self.app.engine.stop()
+        self.btn_start.configure(state="normal")
+        self.btn_stop.configure(state="disabled")
+        self.dot_state.set("已停止", theme.COLOR_MUTED)
+        self.var_live.set("")
+        self.app.refresh_status()
+        self._stop_poll()
+        self.app.log("引擎已停止")
+
+    def _on_state(self, stats: engine_mod.EngineStats) -> None:
+        def apply() -> None:
+            if not self.winfo_exists():
+                return
+            if stats.firing:
+                self.var_live.set(f"已补 {stats.shots} 段 · 实测 {stats.measured_rpm:.1f} 发/分")
+            elif self.app.engine is not None and self.app.engine.running:
+                self.var_live.set("待触发" if stats.enabled else "已暂停（开关热键）")
+
+        try:
+            self.after(0, apply)
+        except RuntimeError:
+            pass
+
+    def _start_poll(self) -> None:
+        self._stop_poll()
+
+        def tick() -> None:
+            if self.app.engine is None or not self.app.engine.running:
+                self.dot_state.set("已停止", theme.COLOR_MUTED)
+                return
+            stats = self.app.engine.snapshot()
+            self.dot_state.set("运行中 · 已暂停" if not stats.enabled else "运行中",
+                               theme.COLOR_WARN if not stats.enabled else theme.COLOR_OK)
+            self._poll_job = self.after(400, tick)
+
+        tick()
+
+    def _stop_poll(self) -> None:
+        if self._poll_job is not None:
+            try:
+                self.after_cancel(self._poll_job)
+            except Exception:  # noqa: BLE001
+                pass
+            self._poll_job = None
+
+    # ------------------------------------------------------------ 实测
+    def _benchmark(self) -> None:
+        if self._benchmarking:
+            return
+        name = self.var_macro.get()
+        record = self._selected_record()
+        if not name or record is None:
+            self.app.log("先选一个宏", "warn")
+            return
+        if self.app.engine is not None and self.app.engine.running:
+            self.app.log("先停止引擎再实测", "warn")
+            return
+
+        self._benchmarking = True
+        self.btn_bench.configure(state="disabled")
+        self.var_bench.set("实测中…（光标会动）")
+
+        def worker() -> None:
+            try:
+                macro = quickinput.load_macro_file(record.json_path)
+                engine = engine_mod.RecoilEngine(macro, self._build_config())
+                result = engine.benchmark(12)
+                self.after(0, lambda: self._bench_done(result))
+            except Exception as exc:  # noqa: BLE001
+                self.after(0, lambda: self._bench_done(None, str(exc)))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _bench_done(self, result, error: str = "") -> None:
+        self._benchmarking = False
+        self.btn_bench.configure(state="normal")
+        if not result:
+            self.var_bench.set(f"实测失败：{error}")
+            self.app.log(f"实测失败: {error}", "error")
+            return
+        verdict = "准" if abs(result["drift_pct"]) < 3.0 else "偏差偏大"
+        self.var_bench.set(
+            f"目标 {result['target_ms']:.3f} ms / {result['target_rpm']:.1f} 发/分\n"
+            f"实测 {result['mean_ms']:.3f} ms / {result['measured_rpm']:.1f} 发/分\n"
+            f"抖动 σ={result['jitter_ms']:.3f} ms · 极值 {result['min_ms']:.2f}~{result['max_ms']:.2f} ms\n"
+            f"偏差 {result['drift_pct']:+.2f}% → 定时{verdict}")
+        self.app.log(f"实测完成：偏差 {result['drift_pct']:+.2f}%", "ok")

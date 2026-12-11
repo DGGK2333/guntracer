@@ -1,0 +1,235 @@
+# -*- coding: utf-8 -*-
+"""流水线：着弹图 → 逐发偏移 → 分段 → 宏 JSON + 标注图 + CSV + 报告 + 自校验。"""
+
+import csv
+import json
+import os
+from dataclasses import dataclass, field
+from typing import List, Optional, Sequence, Tuple
+
+import cv2
+import numpy as np
+
+from . import detect as detect_mod
+from . import macro as macro_mod
+from .detect import Detection, Dot
+
+
+@dataclass
+class Options:
+    rpm: float = 700.0
+    name: str = ""
+    scale_x: float = macro_mod.TEMPLATE["moveScaleX"] or 1.7
+    scale_y: float = 0.7
+    segments: Optional[int] = None       # None = 按射速自动
+    min_wait: float = macro_mod.DEFAULT_MIN_WAIT
+    cap: int = macro_mod.DEFAULT_MAX_SEGMENTS
+    detection_mode: str = "green"
+    expected: int = 0                    # 0 = 自动
+    prune: bool = True
+    trigger_vk: int = 1
+
+
+@dataclass
+class Generation:
+    name: str
+    rpm: float
+    options: Options
+    detection: Detection
+    dots: List[Dot]
+    build: macro_mod.MacroBuild
+    images: List[str]
+    warnings: List[str] = field(default_factory=list)
+    notes: List[str] = field(default_factory=list)
+    preview: Optional[np.ndarray] = None          # BGR 标注图
+    paths: dict = field(default_factory=dict)
+
+    @property
+    def macro(self) -> dict:
+        return self.build.macro
+
+
+def _validate(opts: Options) -> None:
+    if opts.rpm <= 0:
+        raise ValueError("射速必须大于 0")
+    if opts.scale_x <= 0 or opts.scale_y <= 0:
+        raise ValueError("移动缩放必须大于 0（X/Y 是“鼠标计数/像素”）")
+    if opts.min_wait <= 0:
+        raise ValueError("最小等待必须大于 0")
+    if opts.cap < 2:
+        raise ValueError("段数上限至少为 2")
+
+
+def compute_offsets(dots: Sequence[Dot], scale_x: float, scale_y: float) -> Tuple[List[int], List[int], List[Tuple[float, float]]]:
+    """相邻两发的像素差（下→上）× 灵敏度，跨发累计取整。"""
+    px = [(dots[i].x - dots[i + 1].x, dots[i].y - dots[i + 1].y) for i in range(len(dots) - 1)]
+    cx = macro_mod.cum_round([p[0] * scale_x for p in px])
+    cy = macro_mod.cum_round([p[1] * scale_y for p in px])
+    return cx, cy, px
+
+
+def render_annotation(image: np.ndarray, dots: Sequence[Dot],
+                      show_dropped: bool = True, dropped: Sequence[Dot] = ()) -> np.ndarray:
+    """红色圆点 + 序号 + 弹道连线（从下往上 1..n）。"""
+    anno = image.copy()
+    pts = [(int(round(d.x)), int(round(d.y))) for d in dots]
+    for i in range(len(pts) - 1):
+        cv2.line(anno, pts[i], pts[i + 1], (0, 200, 255), 1, cv2.LINE_AA)
+    for i, (x, y) in enumerate(pts):
+        cv2.circle(anno, (x, y), 4, (0, 0, 255), -1, cv2.LINE_AA)
+        cv2.circle(anno, (x, y), 5, (255, 255, 255), 1, cv2.LINE_AA)
+        cv2.putText(anno, str(i + 1), (x + 8, y - 3), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.38, (255, 255, 255), 1, cv2.LINE_AA)
+    if show_dropped:
+        for d in dropped:
+            cv2.drawMarker(anno, (int(round(d.x)), int(round(d.y))),
+                           (255, 0, 255), cv2.MARKER_TILTED_CROSS, 8, 1, cv2.LINE_AA)
+    return anno
+
+
+def generate(images: Sequence[str], opts: Options,
+             override_dots: Optional[Sequence[Dot]] = None) -> Generation:
+    """检测 + 数学 + 宏构建 + 自校验。不写盘。
+
+    ``override_dots``：界面上人工修正过的点。给了就直接用，不再走检测——
+    人眼看过的结论优先于任何阈值。
+    """
+    _validate(opts)
+    if not images:
+        raise ValueError("没有输入图片")
+
+    images = list(images)
+    detections: List[Detection] = []
+
+    if override_dots is not None:
+        # 人工修正过的点优先，直接跳过检测：用户已经看过的图不必再猜一次
+        first = detect_mod.imread_unicode(images[0])
+        if first is None:
+            raise RuntimeError(f"无法读取图片: {images[0]}")
+        height, width = first.shape[:2]
+        dots = [Dot(x=float(d[0]), y=float(d[1]), r=float(d[2]) if len(d) > 2 else 0.0)
+                for d in override_dots]
+        base = detect_mod.Detection(dots=dots, mode="manual",
+                                    warnings=detect_mod.check_dots(dots, width, height),
+                                    width=width, height=height)
+        extra_warns = ["使用人工修正后的弹孔位置"]
+    else:
+        for path in images:
+            img = detect_mod.imread_unicode(path)
+            if img is None:
+                raise RuntimeError(f"无法读取图片: {path}")
+            detections.append(detect_mod.detect(
+                img, mode=opts.detection_mode, expected=opts.expected, prune=opts.prune))
+
+        base = detections[0]
+        if len(detections) == 1:
+            dots = list(base.dots)
+            extra_warns = []
+        else:
+            dots, extra_warns = detect_mod.average_detections(detections)
+            base = detect_mod.Detection(dots=dots, mask=base.mask, mode=base.mode,
+                                        warnings=base.warnings, dropped=base.dropped,
+                                        width=base.width, height=base.height)
+
+
+    if len(dots) < 2:
+        raise RuntimeError(f"只检出 {len(dots)} 个点，无法计算弹道")
+
+    interval = 60000.0 / opts.rpm
+    auto_seg = macro_mod.choose_segments(opts.rpm, opts.min_wait, opts.cap)
+    seg = auto_seg if opts.segments is None else max(2, min(int(opts.segments), opts.cap))
+
+    cx, cy, _px = compute_offsets(dots, opts.scale_x, opts.scale_y)
+    name = opts.name.strip() or _default_name(images[0], opts.rpm)
+
+    build = macro_mod.build_macro(cx, cy, name, opts.rpm, opts.scale_x, opts.scale_y,
+                                 seg, opts.min_wait, opts.cap)
+    macro_mod.verify_macro(build, len(dots))
+    build.macro["key"] = int(opts.trigger_vk)
+    build.macro["key1"] = int(opts.trigger_vk)
+
+    notes = list(build.notes)
+    notes.append(f"射速 {opts.rpm:g} / 周期 {interval:.3f}ms → 段数 {seg}"
+                 f"{'（自动）' if opts.segments is None else '（手动指定）'}")
+
+    warnings = list(base.warnings) + extra_warns
+    img = detect_mod.imread_unicode(images[0])
+    preview = render_annotation(img, dots, dropped=base.dropped)
+
+    return Generation(
+        name=name, rpm=opts.rpm, options=opts, detection=base, dots=dots,
+        build=build, images=list(images), warnings=warnings, notes=notes,
+        preview=preview,
+    )
+
+
+def _default_name(image: str, rpm: float) -> str:
+    stem = os.path.splitext(os.path.basename(image))[0].replace(" ", "_")
+    return f"{stem}_{rpm:g}"
+
+
+# ---------------------------------------------------------------- 落盘
+
+
+def write_outputs(gen: Generation, outdir: str) -> dict:
+    os.makedirs(outdir, exist_ok=True)
+    paths = {
+        "json": os.path.join(outdir, gen.name + ".json"),
+        "csv": os.path.join(outdir, gen.name + "_intervals.csv"),
+        "report": os.path.join(outdir, gen.name + "_report.md"),
+        "png": os.path.join(outdir, gen.name + "_annotated.png"),
+    }
+    with open(paths["json"], "w", encoding="utf-8", newline="\n") as f:
+        json.dump(gen.macro, f, ensure_ascii=False, separators=(",", ":"))
+    write_csv(paths["csv"], gen.build)
+    write_report(paths["report"], gen)
+    if gen.preview is not None:
+        detect_mod.imwrite_unicode(paths["png"], gen.preview)
+    gen.paths = paths
+    return paths
+
+
+def write_csv(path: str, build: macro_mod.MacroBuild) -> None:
+    with open(path, "w", newline="", encoding="utf-8-sig") as f:
+        wr = csv.writer(f)
+        wr.writerow(["段号", "Cx(计数)", "Cy(计数)", "x段计数", "y段计数", "x段数值", "y段数值"])
+        for r in build.rows:
+            wr.writerow([r.idx, r.cx, r.cy,
+                         " ".join(map(str, r.x_counts)), " ".join(map(str, r.y_counts)),
+                         " ".join(map(str, r.x_vals)), " ".join(map(str, r.y_vals))])
+
+
+def write_report(path: str, gen: Generation) -> None:
+    build = gen.build
+    dots = gen.dots
+    lines = [
+        f"# {gen.name} 压枪宏 生成报告",
+        "",
+        f"- 输入：`{', '.join(os.path.basename(p) for p in gen.images)}`，"
+        f"检出弹孔 **{len(dots)} 个**（从下往上 = 第1发…第{len(dots)}发）",
+        f"- 补偿段数：**{len(dots) - 1} 段**（相邻两发一段）",
+        f"- 目标射速：**{gen.rpm:g} 发/分** → 每发 {build.interval:.4f} ms",
+        f"- 时间轴：每段 {build.segments + 1} 个等待 `{build.waits}` 合计 {build.wait_total}ms，"
+        f"speed={build.speed:.6f} → {build.real_interval_ms:.4f}ms → "
+        f"**{build.real_rpm:.3f} 发/分**",
+        f"- 每发 {build.segments} 段位移（射速分段表 + 最小等待钳制后的结果）",
+        f"- 移动缩放：X={build.scale_x:g}、Y={build.scale_y:g}（= 计数/像素，宏内数值≈像素）",
+        f"- 总真实鼠标位移：x={build.total_x}、y={build.total_y} 计数",
+        f"- 触发键：VK {gen.macro.get('key', 0)}",
+        "",
+        "## 逐段补偿（像素→计数→分段）",
+        "",
+        "| 段 | Cx | Cy | x段计数 | y段计数 | x段数值 | y段数值 |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for r in build.rows:
+        lines.append(f"| {r.idx} | {r.cx} | {r.cy} | {' '.join(map(str, r.x_counts))} | "
+                     f"{' '.join(map(str, r.y_counts))} | {' '.join(map(str, r.x_vals))} | "
+                     f"{' '.join(map(str, r.y_vals))} |")
+    lines += ["", "- 每发各小段的 `(int)(数值×缩放)` 之和 == 该发目标计数（逐发校验通过）。"]
+    if gen.warnings:
+        lines += ["", "## 检测警告", ""] + [f"- {w}" for w in gen.warnings]
+    if build.notes:
+        lines += ["", "## 参数提示", ""] + [f"- {n}" for n in build.notes]
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
