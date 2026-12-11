@@ -24,8 +24,12 @@ class SettingsTab(ttk.Frame):
         right.grid(row=0, column=1, sticky="new")
 
         # --- QuickInput
-        card = Card(left, "QuickInput")
+        card = Card(left, "QuickInput（可选）")
         card.pack(fill="x", pady=(0, 8))
+        ttk.Label(card, text="不装也能用：宏由内置引擎执行。装它只为了宏能出现在它自己的菜单里。",
+                  style="Muted.TLabel", wraplength=440, justify="left").grid(
+            row=card._row, column=0, columnspan=2, sticky="w", pady=(0, 6))
+        card._row += 1
         self.var_qi = tk.StringVar(value=app.cfg.quickinput_dir)
         self.var_candidates = tk.StringVar(value="")
         picker = ttk.Frame(card)
@@ -118,7 +122,7 @@ class SettingsTab(ttk.Frame):
             macros = len(quickinput.list_installed(root))
             self._qi_state.set(f"目录有效 · QuickInput {running} · 已扫描到 {macros} 个宏文件")
         else:
-            self._qi_state.set("目录无效：选到含 QuickInput.exe 的那一层")
+            self._qi_state.set("未找到 QuickInput —— 独立模式，功能不受影响")
 
     # ------------------------------------------------------------ 事件
     def _browse_qi(self) -> None:

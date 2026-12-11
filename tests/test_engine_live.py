@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """引擎实跑测试：真按下触发键，引擎必须真的按节奏注入位移。
 
-用 F12 当触发器（避开鼠标键），KeybdEvent 造按下/松开，测完核对：
-有位移、节奏对、松开即停。
+用 F12 当触发器（避开鼠标键），KeybdEvent 造按下/松开。
+位移注入用**拦截器**统计，不去断言物理光标坐标——共享桌面上任何别的东西
+（别的窗口、屏保、远程会话）都能把光标挪走，那样的断言只会假失败。
 """
 
 import os
@@ -22,15 +23,37 @@ def key_event(vk: int, up: bool) -> None:
     E._user32.keybd_event(vk, 0, 2 if up else 0, 0)
 
 
-def key_down_hw(vk: int) -> bool:
-    return bool(E._user32.GetAsyncKeyState(vk) & 0x8000)
-
-
 def build_macro(rpm: float = 600.0):
     """合成一个 10 段、每发向下 6 计数的宏，方便量测。"""
     build = M.build_macro([0] * 10, [6] * 10, "live_test", rpm, 1.0, 1.0, 3)
     M.verify_macro(build, 11)
     return build.macro
+
+
+class InjectSpy:
+    """替换 send_relative_move：只记录，不真的移动光标。"""
+
+    def __init__(self):
+        self.moves = []
+        self._orig = E.send_relative_move
+
+    def __enter__(self):
+        def fake(dx, dy):
+            self.moves.append((dx, dy, time.perf_counter()))
+            return True
+
+        E.send_relative_move = fake
+        return self
+
+    def __exit__(self, *_exc):
+        E.send_relative_move = self._orig
+
+    def clear(self):
+        self.moves.clear()
+
+    @property
+    def total_dy(self) -> int:
+        return sum(m[1] for m in self.moves)
 
 
 def main() -> int:
@@ -43,53 +66,51 @@ def main() -> int:
 
     macro = build_macro(600.0)
     cfg = E.EngineConfig(trigger_vk=VK_TRIGGER, toggle_vk=VK_TOGGLE, rate=1.0)
-    eng = E.RecoilEngine(macro, cfg)
-    check(abs(eng._stats.target_rpm - 600.0) < 0.5, f"目标射速 {eng._stats.target_rpm}")
 
-    start_pos = E.cursor_pos()
-    eng.start()
-    time.sleep(0.25)
-    check(key_down_hw(VK_TRIGGER) is False, "触发键起始应为松开")
+    with InjectSpy() as spy:
+        eng = E.RecoilEngine(macro, cfg)
+        check(abs(eng._stats.target_rpm - 600.0) < 0.5, f"目标射速 {eng._stats.target_rpm}")
+        eng.start()
+        time.sleep(0.25)
+        check(E.key_down(VK_TRIGGER) is False, "触发键起始应为松开")
+        check(not spy.moves, "未按触发键时不注入")
 
-    key_event(VK_TRIGGER, up=False)
-    time.sleep(1.0)
-    mid = eng.snapshot()
-    key_event(VK_TRIGGER, up=True)
-    time.sleep(0.3)
-    end = eng.snapshot()
-    after_release = eng.snapshot()
-    time.sleep(0.35)
-    still = eng.snapshot()
-    eng.stop()
+        key_event(VK_TRIGGER, up=False)
+        time.sleep(1.0)
+        mid = eng.snapshot()
+        held = len(spy.moves)
+        key_event(VK_TRIGGER, up=True)
+        time.sleep(0.3)
+        after = len(spy.moves)
+        time.sleep(0.35)
+        still = len(spy.moves)
+        eng.stop()
 
-    check(mid.shots >= 5, f"按住 1 秒至少走 5 段（实际 {mid.shots}）")
-    check(mid.measured_rpm > 400, f"实测射速 {mid.measured_rpm:.1f}")
-    check(abs(mid.measured_rpm - 600.0) / 600.0 < 0.25,
-          f"实测射速 {mid.measured_rpm:.1f} 偏离目标在 25% 内")
-    check(after_release.shots == still.shots, "松开后立即停止")
-    check(end.firing is False, "松开后 firing 归位")
+        check(mid.shots >= 5, f"按住 1 秒至少走 5 段（实际 {mid.shots}）")
+        check(mid.measured_rpm > 400 and abs(mid.measured_rpm - 600.0) / 600.0 < 0.25,
+              f"实测射速 {mid.measured_rpm:.1f}（目标 600，±25%）")
+        check(held > 0, f"按住期间注入了 {held} 次位移")
+        check(after == still, "松开后立即停止注入")
+        check(eng.snapshot().firing is False, "松开后 firing 归位")
+        check(spy.total_dy > 10, f"位移方向与宏一致：累计 dy={spy.total_dy}")
 
-    now_pos = E.cursor_pos()
-    check(now_pos[1] >= start_pos[1] + 10, f"光标向下移动 {start_pos} -> {now_pos}")
-    E.set_cursor_pos(*start_pos)
-
-    # 开关热键：按下 F11 后引擎应暂停
-    eng2 = E.RecoilEngine(macro, cfg)
-    eng2.start()
-    time.sleep(0.2)
-    key_event(VK_TOGGLE, up=False)
-    time.sleep(0.1)
-    key_event(VK_TOGGLE, up=True)
-    time.sleep(0.15)
-    check(eng2.snapshot().enabled is False, "开关热键可暂停引擎")
-    pos_before = E.cursor_pos()
-    key_event(VK_TRIGGER, up=False)
-    time.sleep(0.5)
-    key_event(VK_TRIGGER, up=True)
-    time.sleep(0.1)
-    check(E.cursor_pos()[1] == pos_before[1], "暂停时不注入位移")
-    eng2.stop()
-    E.set_cursor_pos(*start_pos)
+        # 开关热键：按下 F11 后应暂停，暂停期间不得注入
+        spy.clear()
+        eng2 = E.RecoilEngine(macro, cfg)
+        eng2.start()
+        time.sleep(0.2)
+        key_event(VK_TOGGLE, up=False)
+        time.sleep(0.12)
+        key_event(VK_TOGGLE, up=True)
+        time.sleep(0.15)
+        check(eng2.snapshot().enabled is False, "开关热键可暂停引擎")
+        spy.clear()
+        key_event(VK_TRIGGER, up=False)
+        time.sleep(0.5)
+        key_event(VK_TRIGGER, up=True)
+        time.sleep(0.1)
+        check(not spy.moves, f"暂停时不注入（实际 {len(spy.moves)} 次）")
+        eng2.stop()
 
     print(f"\n失败 {len(fails)} 条")
     for f in fails:

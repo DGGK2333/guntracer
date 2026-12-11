@@ -13,7 +13,8 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-FAST = ["test_properties", "test_gui_smoke", "test_layout", "test_engine_live"]
+FAST = ["test_properties", "test_standalone", "test_gui_smoke", "test_layout",
+        "test_engine_live"]
 SLOW = ["test_detect_equivalence", "test_dp_equivalence", "test_parity_with_qi",
         "test_macro_equivalence"]
 

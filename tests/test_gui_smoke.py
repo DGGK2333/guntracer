@@ -116,18 +116,29 @@ def main() -> int:
         check("900.000" in report, "报告里没有射速校验结果")
 
         # ---------- 安装 ----------
-        print("\n[4] 安装到 QuickInput")
-        make._generate(True)
+        print("\n[4] 装进 QuickInput（可选路径）")
+        make._generate(False, install_external=True)
         app.update()
         installed = os.path.join(qi_root, "macro", "t_ar57.json")
         check(os.path.isfile(installed), "宏没有装进 macro 目录")
 
         # 再装一次，应该产生备份
-        make._generate(True)
+        make._generate(False, install_external=True)
         app.update()
         from guntracer import config as gt_paths
         backups = [f for f in os.listdir(gt_paths.backup_dir()) if f.startswith("t_ar57")]
         check(len(backups) >= 1, "覆盖安装没有产生备份")
+
+        # ---------- 上机（主路径，不需要 QuickInput） ----------
+        print("\n[4b] 生成并上机")
+        app.tab_make.var_name.set("t_onboard")
+        app.tab_make._generate(True)
+        app.update()
+        check(app.engine is not None and app.engine.running, "上机后引擎没有运行")
+        check(app.var_macro if False else app.tab_engine.var_macro.get() == "t_onboard",
+              f"引擎没选中上机的宏: {app.tab_engine.var_macro.get()!r}")
+        app.tab_engine._stop()
+        app.update()
 
         # ---------- 宏库页 ----------
         print("\n[5] 宏库页")

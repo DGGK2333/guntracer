@@ -11,6 +11,7 @@ from typing import List, Optional, Tuple
 import ttkbootstrap as ttk
 
 from .. import quickinput
+from ..core import store
 from ..core import detect as D
 from ..core import macro as M
 from ..core import pipeline
@@ -121,8 +122,16 @@ class MakeTab(ttk.Frame):
             row=card._row, column=0, columnspan=2, sticky="w", pady=(0, 8))
         card._row += 1
         card.add_full(common.action_row(card, [
-            ("生成并保存", "success", lambda: self._generate(False)),
-            ("生成并安装", "info", lambda: self._generate(True)),
+            ("生成并保存", "secondary", lambda: self._generate(False)),
+            ("生成并上机", "success", lambda: self._generate(True)),
+        ]))
+        ttk.Label(card, text="「上机」= 交给内置引擎，生成后立即能压枪，不需要 QuickInput",
+                  style="Muted.TLabel", wraplength=340, justify="left").grid(
+            row=card._row, column=0, columnspan=2, sticky="w", pady=(2, 4))
+        card._row += 1
+        card.add_full(common.action_row(card, [
+            ("生成并装进 QuickInput（可选）", "secondary-outline",
+             lambda: self._install_external()),
         ]))
         card.add_full(common.action_row(card, [
             ("批量：按 JSON 清单整目录生成", "secondary-outline", self._batch_import),
@@ -376,12 +385,16 @@ class MakeTab(ttk.Frame):
             trigger_vk=self.app.cfg.engine_trigger_vk,
         )
 
-    def _generate(self, install: bool) -> None:
+    def _install_external(self) -> None:
+        """生成后装进 QuickInput——**可选**，没装就只保存在工程目录。"""
+        self._generate(False, install_external=True)
+
+    def _generate(self, activate: bool, install_external: bool = False) -> None:
         if not self.samples:
             messagebox.showinfo("还没选图", "先选一张着弹图。")
             return
         opts = self._build_options()
-        opts.name = quickinput.sanitize_name(opts.name or "macro")
+        opts.name = store.sanitize_name(opts.name or "macro")
         ofk = self._user_points      # 画布上报的人工修正点；None 表示走检测
         self.configure(cursor="watch")
         try:
@@ -393,19 +406,22 @@ class MakeTab(ttk.Frame):
             self.app.log(f"生成 {gen.name}: {len(gen.build.rows)} 段 · "
                          f"实测 {gen.build.real_rpm:.3f} 发/分 · {written['json']}", "ok")
 
-            if install:
+            if install_external:
                 root = self.app.qi_root
                 if not root:
-                    self.app.log("没找到 QuickInput 目录，宏只保存在工程目录；去「设置」里指定", "warn")
+                    self.app.log("没找到 QuickInput（本工具不需要它，宏已保存在工程目录）", "warn")
                 else:
                     result = quickinput.install(gen.macro, gen.name, root,
                                                 backup=self.app.cfg.install_backup)
-                    self.app.log(f"已安装到 {result['path']}", "ok")
+                    self.app.log(f"已装进 QuickInput：{result['path']}", "ok")
                     if quickinput.is_running():
                         self.app.log("QuickInput 正在运行：它只在启动时扫目录，需重开才能看到这个宏", "warn")
 
             self.app.refresh_after_change()
-            self.app.tab_engine.select_macro(gen.name)
+            if activate:
+                self.app.activate_macro(gen.name)
+            else:
+                self.app.tab_engine.select_macro(gen.name)
             self.var_preview.set(
                 f"已生成 {gen.name}\n"
                 f"{len(gen.build.rows)} 段 × {gen.build.segments} 分 · "
@@ -458,7 +474,7 @@ class MakeTab(ttk.Frame):
             opts = self._build_options()
             opts.rpm = float(rpm)
             stem = os.path.splitext(os.path.basename(image))[0].replace(" ", "_")
-            opts.name = quickinput.sanitize_name(custom or f"{stem}_{float(rpm):g}")
+            opts.name = store.sanitize_name(custom or f"{stem}_{float(rpm):g}")
             jobs.append(([image], opts))
 
         if not jobs:

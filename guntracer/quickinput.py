@@ -1,61 +1,43 @@
 # -*- coding: utf-8 -*-
-"""QuickInput 集成：目录探测、宏清单、安装/卸载（带备份）、触发键。
+"""QuickInput 集成 —— **完全可选**。
 
-QuickInput 只在启动时扫 ``macro\\`` 目录，所以安装完要重开软件；本模块不做进程操作，
-只负责把文件放对、把旧文件备份好，界面负责提醒。
+本工具不依赖 QuickInput 也能完整工作：内置引擎用 ``SendInput`` 直接回放宏，
+宏文件由 ``core.store`` 读写。这个模块只在「你碰巧也装了 QuickInput，想让宏出现在
+它的菜单里」时才会被用到。
+
+因此：所有函数都容忍 QuickInput 不存在（返回 False / 空列表 / 抛可读错误），
+界面在找不到它时应当正常降级，而不是报错或变灰不可用。
 """
 
-import json
 import os
 import shutil
 import subprocess
 import time
-from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 from . import config as paths
-from .core.macro import macro_summary
+from .core import store
 
 QUICKINPUT_EXE = "QuickInput.exe"
 MACRO_SUBDIR = "macro"
 CREATE_NO_WINDOW = 0x08000000
 
-
-@dataclass
-class InstalledMacro:
-    name: str
-    path: str
-    size: int
-    mtime: float
-    valid: bool = True
-    error: str = ""
-    info: Dict[str, object] = field(default_factory=dict)
-
-    @property
-    def rpm(self) -> float:
-        try:
-            return float(self.info.get("rpm", 0.0))
-        except (TypeError, ValueError):
-            return 0.0
-
-    @property
-    def trigger_vk(self) -> int:
-        try:
-            return int(self.info.get("trigger_vk", 0))
-        except (TypeError, ValueError):
-            return 0
-
-
-# ---------------------------------------------------------------- 目录
+# 兼容旧调用点
+InstalledMacro = store.MacroFile
+load_macro_file = store.load_macro
+sanitize_name = store.sanitize_name
+set_trigger = store.set_trigger
 
 
 def candidate_dirs(hint: str = "") -> List[str]:
-    """常见安装位置。只做发现，不写注册表。"""
+    """常见安装位置。只做发现，不写注册表、不改系统。"""
     found: List[str] = []
 
     def add(path: str) -> None:
-        if path and os.path.isdir(path) and os.path.abspath(path) not in [os.path.abspath(f) for f in found]:
-            found.append(os.path.abspath(path))
+        if path and os.path.isdir(path):
+            abs_path = os.path.abspath(path)
+            if abs_path not in [os.path.abspath(f) for f in found]:
+                found.append(abs_path)
 
     add(hint or "")
     desktop = os.path.join(os.path.expanduser("~"), "Desktop")
@@ -68,8 +50,7 @@ def candidate_dirs(hint: str = "") -> List[str]:
             pass
     for base in ("C:\\", "D:\\", "E:\\", "F:\\"):
         add(os.path.join(base, "QuickInput"))
-        add(os.path.join(base, "Quickinput_2026-6-8"))
-    return found
+    return [d for d in found if is_root(d)]
 
 
 def is_root(path: str) -> bool:
@@ -83,7 +64,7 @@ def macro_dir(root: str) -> str:
 
 
 def is_running() -> bool:
-    """QuickInput 是否在跑（只在启动时扫目录，跑着装进去看不见）。"""
+    """QuickInput 是否在跑（它只在启动时扫目录，跑着装进去看不见）。"""
     try:
         out = subprocess.run(
             ["tasklist", "/FI", f"IMAGENAME eq {QUICKINPUT_EXE}", "/NH"],
@@ -103,51 +84,14 @@ def launch(root: str) -> bool:
 
 
 def open_folder(path: str) -> bool:
-    if not os.path.isdir(path):
+    if not path or not os.path.isdir(path):
         return False
     os.startfile(path)  # noqa: S606
     return True
 
 
-# ---------------------------------------------------------------- 清单
-
-
-def load_macro_file(path: str) -> dict:
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
-
-
-def list_installed(root: str) -> List[InstalledMacro]:
-    directory = macro_dir(root)
-    out: List[InstalledMacro] = []
-    if not os.path.isdir(directory):
-        return out
-    try:
-        entries = list(os.scandir(directory))
-    except OSError:
-        return out
-    for entry in entries:
-        if not entry.is_file() or not entry.name.lower().endswith(".json"):
-            continue
-        stat = entry.stat()
-        item = InstalledMacro(name=os.path.splitext(entry.name)[0], path=entry.path,
-                              size=stat.st_size, mtime=stat.st_mtime)
-        try:
-            macro = load_macro_file(entry.path)
-            if macro.get("type") != "QuickInputMacro":
-                item.valid = False
-                item.error = "不是 QuickInput 宏（type 不符）"
-            else:
-                item.info = macro_summary(macro)
-        except (OSError, ValueError) as exc:
-            item.valid = False
-            item.error = f"JSON 解析失败: {exc}"
-        out.append(item)
-    out.sort(key=lambda m: m.name.lower())
-    return out
-
-
-# ---------------------------------------------------------------- 安装
+def list_installed(root: str) -> List[store.MacroFile]:
+    return store.list_macros(macro_dir(root))
 
 
 def _backup(src: str, name: str) -> str:
@@ -159,24 +103,22 @@ def _backup(src: str, name: str) -> str:
 
 
 def install(macro: dict, name: str, root: str, backup: bool = True) -> Dict[str, object]:
-    """把宏写进 QuickInput 宏目录。同名旧文件先备份。"""
+    """把宏写进 QuickInput 宏目录。同名旧文件先备份。
+
+    QuickInput 会扫 ``macro\\`` 下**所有** .json，所以这里只写这一个文件，
+    不旁挂任何元数据（元数据在 %APPDATA%\\GunTracer\\library.json）。
+    """
     if not is_root(root):
         raise RuntimeError(f"QuickInput 目录无效: {root}")
     directory = macro_dir(root)
     os.makedirs(directory, exist_ok=True)
-
-    payload = dict(macro)
-    payload["name"] = name
     target = os.path.join(directory, name + ".json")
 
     backup_path = ""
     if os.path.exists(target) and backup:
         backup_path = _backup(target, name)
 
-    tmp = target + ".tmp"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
-    os.replace(tmp, target)
+    store.dump_macro(macro, target, name=name)
     return {"path": target, "backup": backup_path, "overwrote": bool(backup_path)}
 
 
@@ -187,17 +129,3 @@ def uninstall(name: str, root: str, backup: bool = True) -> Dict[str, object]:
     backup_path = _backup(target, name) if backup else ""
     os.remove(target)
     return {"backup": backup_path}
-
-
-def set_trigger(macro: dict, vk: int) -> dict:
-    macro = dict(macro)
-    macro["key"] = int(vk)
-    macro["key1"] = int(vk)
-    return macro
-
-
-def sanitize_name(name: str) -> str:
-    """宏名进文件名，去掉 Windows 非法字符。"""
-    bad = '\\/:*?"<>|'
-    cleaned = "".join("_" if ch in bad else ch for ch in name).strip().strip(".")
-    return cleaned or "macro"

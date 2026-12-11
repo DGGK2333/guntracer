@@ -10,6 +10,7 @@ import ttkbootstrap as ttk
 
 from .. import engine as engine_mod
 from .. import quickinput
+from ..core import store
 from . import common, theme
 from .widgets import Card, KeyCapture, StatusDot
 
@@ -136,6 +137,16 @@ class EngineTab(ttk.Frame):
         self.cap_toggle.set_vk(self.app.cfg.engine_toggle_vk)
         self._on_macro_change()
 
+    def start_with(self, name: str) -> bool:
+        """选定宏并直接启动引擎（不经过任何第三方软件）。"""
+        self.select_macro(name)
+        if self.var_macro.get() != name:
+            self.app.log(f"找不到宏 {name}，无法上机", "error")
+            return False
+        self._start()
+        running = self.app.engine is not None and self.app.engine.running
+        return running
+
     def select_macro(self, name: str) -> None:
         if name and name not in self._names:
             self.refresh()
@@ -177,8 +188,8 @@ class EngineTab(ttk.Frame):
             self.app.log("先选一个宏", "warn")
             return
         try:
-            macro = quickinput.load_macro_file(record.json_path)
-            macro = quickinput.set_trigger(macro, self.app.cfg.engine_trigger_vk)
+            macro = store.load_macro(record.json_path)
+            macro = store.set_trigger(macro, self.app.cfg.engine_trigger_vk)
             with open(record.json_path, "w", encoding="utf-8", newline="\n") as f:
                 json.dump(macro, f, ensure_ascii=False, separators=(",", ":"))
             self.app.library.update_meta(record.name, trigger_vk=self.app.cfg.engine_trigger_vk)
@@ -216,7 +227,7 @@ class EngineTab(ttk.Frame):
             self.app.log("选中的宏找不到文件", "error")
             return
         try:
-            macro = quickinput.load_macro_file(record.json_path)
+            macro = store.load_macro(record.json_path)
             cfg = self._build_config()
             self.app.cfg.engine_rate = cfg.rate
             self.app.cfg.engine_window_filter = cfg.window_filter
@@ -303,7 +314,7 @@ class EngineTab(ttk.Frame):
 
         def worker() -> None:
             try:
-                macro = quickinput.load_macro_file(record.json_path)
+                macro = store.load_macro(record.json_path)
                 engine = engine_mod.RecoilEngine(macro, self._build_config())
                 result = engine.benchmark(12)
                 self.after(0, lambda: self._bench_done(result))

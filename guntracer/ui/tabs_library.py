@@ -8,6 +8,7 @@ from typing import Dict, List
 import ttkbootstrap as ttk
 
 from .. import quickinput
+from ..core import store
 from . import common, theme
 from .widgets import Card
 
@@ -59,12 +60,12 @@ class LibraryTab(ttk.Frame):
         acts = Card(right, "操作")
         acts.grid(row=0, column=0, sticky="ew")
         acts.add_full(common.action_row(acts, [
-            ("安装/覆盖", "info", self._install),
-            ("卸载", "secondary-outline", self._uninstall),
+            ("一键上机", "success", self._activate),
+            ("打开报告", "secondary-outline", self._open_report),
         ]))
         acts.add_full(common.action_row(acts, [
-            ("设为引擎当前", "success-outline", self._use_in_engine),
-            ("打开报告", "secondary-outline", self._open_report),
+            ("装进 QuickInput（可选）", "secondary-outline", self._install),
+            ("从 QuickInput 卸载", "secondary-outline", self._uninstall),
         ]))
         acts.add_full(common.action_row(acts, [
             ("删除工程文件", "danger-outline", self._delete),
@@ -173,7 +174,7 @@ class LibraryTab(ttk.Frame):
             self.app.log("没找到 QuickInput 目录，去「设置」里指定", "error")
             return
         try:
-            macro = quickinput.load_macro_file(record.json_path)
+            macro = store.load_macro(record.json_path)
             result = quickinput.install(macro, record.name, root,
                                         backup=self.app.cfg.install_backup)
             self.app.log(f"已安装 {record.name} → {result['path']}", "ok")
@@ -217,6 +218,11 @@ class LibraryTab(ttk.Frame):
         removed = self.app.library.delete_project_files(record.name)
         self.app.log(f"已删除 {len(removed)} 个文件", "ok")
         self.app.refresh_after_change()
+
+    def _activate(self) -> None:
+        record = self._require()
+        if record is not None:
+            self.app.activate_macro(record.name)
 
     def _use_in_engine(self) -> None:
         record = self._require()

@@ -9,6 +9,7 @@ from typing import Optional
 import ttkbootstrap as ttk
 
 from .. import __version__, quickinput
+from ..engine import vk_name as engine_name
 from .. import config as paths
 from ..config import Config
 from ..library import Library
@@ -110,6 +111,7 @@ class App(ttk.Window):
 
     @property
     def qi_root(self) -> str:
+        """QuickInput 目录。**找不到是正常状态**——本工具不需要它。"""
         root = self.cfg.quickinput_dir
         if root and quickinput.is_root(root):
             return root
@@ -119,11 +121,12 @@ class App(ttk.Window):
     def refresh_status(self) -> None:
         root = self.qi_root
         if not root:
-            self.dot_quickinput.set("QuickInput 未配置", theme.COLOR_WARN)
+            # 没有 QuickInput 不是「未配置」，而是默认的独立模式
+            self.dot_quickinput.set("独立引擎", theme.COLOR_OK)
         elif quickinput.is_running():
-            self.dot_quickinput.set("QuickInput 运行中", theme.COLOR_OK)
+            self.dot_quickinput.set("QuickInput 运行中", theme.COLOR_MUTED)
         else:
-            self.dot_quickinput.set("QuickInput 未运行", theme.COLOR_MUTED)
+            self.dot_quickinput.set("QuickInput 已装(未运行)", theme.COLOR_MUTED)
 
         engine_running = self.engine is not None and self.engine.running
         self.dot_engine.set("引擎 运行中" if engine_running else "引擎 停止",
@@ -140,6 +143,16 @@ class App(ttk.Window):
                 tab.refresh()
             except Exception as exc:  # noqa: BLE001  单页刷新失败不该拖垮全局
                 self.log(f"刷新 {type(tab).__name__} 失败: {exc}", "warn")
+
+    def activate_macro(self, name: str) -> bool:
+        """把宏装进内置引擎并启动。这是本工具的主路径，不依赖 QuickInput。"""
+        self.notebook.select(self.tab_engine)
+        self.tab_engine.refresh()
+        ok = self.tab_engine.start_with(name)
+        if ok:
+            self.log(f"已上机：{name} · 触发键 "
+                     f"{engine_name(self.cfg.engine_trigger_vk)}", "ok")
+        return ok
 
     def apply_theme(self, name: str) -> None:
         try:

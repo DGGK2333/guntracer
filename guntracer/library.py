@@ -14,8 +14,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 from . import config as paths
-from . import quickinput
-from .core.macro import macro_summary
+from .core import store
 
 
 @dataclass
@@ -95,36 +94,25 @@ class Library:
         if not os.path.isdir(self.out_dir):
             return records
 
-        installed_by_name: Dict[str, quickinput.InstalledMacro] = {}
-        if qi_root and quickinput.is_root(qi_root):
-            for item in quickinput.list_installed(qi_root):
+        # 装到 QuickInput 是可选的：没有它这里就是空字典，其余逻辑照走
+        installed_by_name = {}
+        if qi_root and os.path.isdir(os.path.join(qi_root, "macro")):
+            for item in store.list_macros(os.path.join(qi_root, "macro")):
                 installed_by_name[item.name] = item
 
-        try:
-            names = sorted(os.listdir(self.out_dir))
-        except OSError:
-            return records
-
-        for filename in names:
-            if not filename.lower().endswith(".json"):
-                continue
-            path = os.path.join(self.out_dir, filename)
-            name = os.path.splitext(filename)[0]
+        for item in store.iter_macros(self.out_dir):
+            name = item.name
+            path = item.path
             record = MacroRecord(name=name, json_path=path)
             record.report_path = os.path.join(self.out_dir, name + "_report.md")
             record.csv_path = os.path.join(self.out_dir, name + "_intervals.csv")
             record.png_path = os.path.join(self.out_dir, name + "_annotated.png")
 
-            try:
-                with open(path, encoding="utf-8") as f:
-                    macro = json.load(f)
-                if macro.get("type") != "QuickInputMacro":
-                    continue
-                info = macro_summary(macro)
-            except (OSError, ValueError):
+            if not item.valid:
                 record.valid = False
                 records.append(record)
                 continue
+            info = item.info
 
             meta = self._meta.get(name, {})
             record.rpm = float(meta.get("rpm", info["rpm"]) or info["rpm"])
