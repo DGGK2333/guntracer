@@ -277,6 +277,34 @@ def _():
         assert abs(total - ideal) <= bound, (scale, total, ideal, bound)
 
 
+@prop("BUG-13 QuickInput 自定义路径：exe/macro/父目录都能规整，变体 exe 名也认")
+def _():
+    tmp = tempfile.mkdtemp(prefix="qi_path_")
+    try:
+        root = os.path.join(tmp, "MyTool", "QuickInput_2026")
+        os.makedirs(os.path.join(root, "macro"))
+        open(os.path.join(root, "QuickInput_x64.exe"), "wb").close()
+        for raw in (root, os.path.join(root, "QuickInput_x64.exe"),
+                    os.path.join(root, "macro"), os.path.join(tmp, "MyTool"),
+                    f'"{root}"'):
+            got = quickinput.normalize_root(raw)
+            assert os.path.normcase(got) == os.path.normcase(root), (raw, got)
+        assert quickinput.is_root(root)
+        cands = quickinput.candidate_dirs(root)
+        assert any(os.path.normcase(c) == os.path.normcase(os.path.abspath(root))
+                   for c in cands), cands
+        # 只有 macro 子目录、没有 exe 也认（精简包/旧目录）
+        root2 = os.path.join(tmp, "qi2")
+        os.makedirs(os.path.join(root2, "macro"))
+        assert quickinput.is_root(root2)
+        # 完全不相关的目录必须判为无效
+        plain = os.path.join(tmp, "plain")
+        os.makedirs(plain)
+        assert not quickinput.is_root(plain)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 @prop("INV-23 锁定比例时 x/y 恒等于设定比例（与 Y 倍数、基准无关）")
 def _():
     from guntracer.core.gain import Gain

@@ -516,6 +516,7 @@ class MakeTab(ttk.Frame):
                 root = self.app.qi_root
                 if not root:
                     self.app.log("没找到 QuickInput（本工具不需要它，宏已保存在工程目录）", "warn")
+                    self.app.guide_qi_setup()
                 else:
                     result = quickinput.install(gen.macro, gen.name, root,
                                                 backup=self.app.cfg.install_backup)

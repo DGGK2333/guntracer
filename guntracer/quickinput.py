@@ -29,18 +29,145 @@ sanitize_name = store.sanitize_name
 set_trigger = store.set_trigger
 
 
-def candidate_dirs(hint: str = "") -> List[str]:
-    """常见安装位置。只做发现，不写注册表、不改系统。"""
+def _clean_path(path: str) -> str:
+    """去掉引号/空白，展开 %ENV% 与 ~。"""
+    text = str(path or "").strip().strip('"').strip("'")
+    if not text:
+        return ""
+    return os.path.expandvars(os.path.expanduser(text))
+
+
+def quickinput_exe(directory: str) -> str:
+    """目录里的 QuickInput 可执行文件（大小写、QuickInput_x64 这类变体都认）。"""
+    try:
+        for entry in sorted(os.scandir(directory), key=lambda e: e.name.lower()):
+            name = entry.name.lower()
+            if entry.is_file() and name.endswith(".exe") and name.startswith("quickinput"):
+                return entry.path
+    except OSError:
+        pass
+    return ""
+
+
+def is_root(path: str) -> bool:
+    if not path or not os.path.isdir(path):
+        return False
+    return bool(quickinput_exe(path)) or os.path.isdir(macro_dir(path))
+
+
+def normalize_root(path: str) -> str:
+    """把用户/探测给的路径规整成 QuickInput 根目录。
+
+    支持直接粘贴：根目录、QuickInput.exe 本体、macro 子目录、
+    以及「里面装着 QuickInput 文件夹」的上一级目录。
+    认不出 QuickInput 时返回规整后的目录本身（调用方再用 is_root 判定并提示）。
+    """
+    text = _clean_path(path)
+    if not text:
+        return ""
+    if os.path.isfile(text):
+        text = os.path.dirname(text)
+    if not os.path.isdir(text):
+        return ""
+    text = os.path.abspath(text)
+    if is_root(text):
+        return text
+    if os.path.basename(os.path.normpath(text)).lower() == MACRO_SUBDIR:
+        parent = os.path.dirname(os.path.normpath(text))
+        if os.path.isdir(parent) and is_root(parent):
+            return os.path.abspath(parent)
+    try:
+        for entry in sorted(os.scandir(text), key=lambda e: e.name.lower()):
+            if not entry.is_dir():
+                continue
+            if "quickinput" in entry.name.lower() or quickinput_exe(entry.path):
+                if is_root(entry.path):
+                    return os.path.abspath(entry.path)
+    except OSError:
+        pass
+    return text
+
+
+def _registry_dirs() -> List[str]:
+    """从注册表找 QuickInput 安装位置（卸载项 + App Paths），找不到就返回空表。"""
+    try:
+        import winreg
+    except Exception:  # noqa: BLE001  非 Windows 或受限环境
+        return []
     found: List[str] = []
 
+    def add_candidate(raw: str) -> None:
+        raw = str(raw or "").split(",")[0].strip().strip('"')
+        if not raw:
+            return
+        path = raw if os.path.isdir(raw) else os.path.dirname(raw)
+        if path:
+            found.append(path)
+
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(
+                    hive, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\QuickInput.exe") as key:
+                add_candidate(str(winreg.QueryValueEx(key, "")[0]))
+        except OSError:
+            pass
+        for sub in (r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+                    r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"):
+            try:
+                with winreg.OpenKey(hive, sub) as root:
+                    count = min(winreg.QueryInfoKey(root)[0], 400)
+                    for i in range(count):
+                        try:
+                            name = winreg.EnumKey(root, i)
+                            with winreg.OpenKey(root, name) as item:
+                                def val(field):
+                                    try:
+                                        return str(winreg.QueryValueEx(item, field)[0])
+                                    except OSError:
+                                        return ""
+                                if "quickinput" not in val("DisplayName").lower():
+                                    continue
+                                for field in ("InstallLocation", "DisplayIcon", "UninstallString"):
+                                    add_candidate(val(field))
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+    return found
+
+
+_CAND_CACHE: Dict[str, object] = {"key": None, "at": 0.0, "res": []}
+_CAND_TTL = 2.0
+
+
+def candidate_dirs(hint: str = "") -> List[str]:
+    """常见安装位置。只做发现，不写注册表、不改系统。
+
+    顺序：用户自定义路径 → 桌面 QuickInput* 文件夹 → 常见安装目录 →
+    各盘符根目录/Tools → PATH → 注册表卸载项/App Paths。
+    """
+    key = _clean_path(hint)
+    now = time.monotonic()
+    if _CAND_CACHE["key"] == key and now - float(_CAND_CACHE["at"]) < _CAND_TTL:
+        return list(_CAND_CACHE["res"])  # type: ignore[arg-type]
+
+    found: List[str] = []
+    seen = set()
+
     def add(path: str) -> None:
-        if path and os.path.isdir(path):
-            abs_path = os.path.abspath(path)
-            if abs_path not in [os.path.abspath(f) for f in found]:
-                found.append(abs_path)
+        if not path:
+            return
+        root = normalize_root(path)
+        if not root or not is_root(root):
+            return
+        norm = os.path.normcase(os.path.abspath(root))
+        if norm not in seen:
+            seen.add(norm)
+            found.append(os.path.abspath(root))
 
     add(hint or "")
-    desktop = os.path.join(os.path.expanduser("~"), "Desktop")
+    home = os.path.expanduser("~")
+    desktop = os.path.join(home, "Desktop")
     if os.path.isdir(desktop):
         try:
             for entry in sorted(os.scandir(desktop), key=lambda e: e.name.lower()):
@@ -48,15 +175,33 @@ def candidate_dirs(hint: str = "") -> List[str]:
                     add(entry.path)
         except OSError:
             pass
-    for base in ("C:\\", "D:\\", "E:\\", "F:\\"):
-        add(os.path.join(base, "QuickInput"))
-    return [d for d in found if is_root(d)]
+    for base in (os.environ.get("LOCALAPPDATA", ""), os.environ.get("ProgramFiles", ""),
+                 os.environ.get("ProgramFiles(x86)", ""), home):
+        if base:
+            add(os.path.join(base, "QuickInput"))
+    for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+        drive = f"{letter}:\\"
+        if os.path.isdir(drive):
+            add(os.path.join(drive, "QuickInput"))
+            add(os.path.join(drive, "Tools", "QuickInput"))
+    which = shutil.which("QuickInput") or shutil.which("QuickInput.exe")
+    if which:
+        add(os.path.dirname(which))
+    for path in _registry_dirs():
+        add(path)
+
+    _CAND_CACHE.update(key=key, at=now, res=list(found))
+    return found
 
 
-def is_root(path: str) -> bool:
-    if not path or not os.path.isdir(path):
+def launch(root: str) -> bool:
+    exe = quickinput_exe(root) if root and os.path.isdir(root) else ""
+    if not exe:
+        exe = os.path.join(root or "", QUICKINPUT_EXE)
+    if not os.path.isfile(exe):
         return False
-    return os.path.isfile(os.path.join(path, QUICKINPUT_EXE)) or os.path.isdir(macro_dir(path))
+    os.startfile(exe)  # noqa: S606
+    return True
 
 
 def macro_dir(root: str) -> str:
@@ -73,14 +218,6 @@ def is_running() -> bool:
     except (OSError, subprocess.SubprocessError):
         return False
     return QUICKINPUT_EXE.lower() in (out.stdout or "").lower()
-
-
-def launch(root: str) -> bool:
-    exe = os.path.join(root, QUICKINPUT_EXE)
-    if not os.path.isfile(exe):
-        return False
-    os.startfile(exe)  # noqa: S606
-    return True
 
 
 def open_folder(path: str) -> bool:

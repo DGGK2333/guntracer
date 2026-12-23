@@ -183,7 +183,8 @@ class LibraryTab(ttk.Frame):
             return
         root = self.app.qi_root
         if not root:
-            self.app.log("没找到 QuickInput 目录，去「设置」里指定", "error")
+            self.app.log("还没指定 QuickInput 目录，无法安装", "error")
+            self.app.guide_qi_setup()
             return
         try:
             macro = store.load_macro(record.json_path)

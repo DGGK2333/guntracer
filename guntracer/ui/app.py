@@ -111,18 +111,39 @@ class App(ttk.Window):
 
     @property
     def qi_root(self) -> str:
-        """QuickInput 目录。**找不到是正常状态**——本工具不需要它。"""
-        root = self.cfg.quickinput_dir
-        if root and quickinput.is_root(root):
-            return root
-        found = quickinput.candidate_dirs(root)
-        return found[-1] if found else ""
+        """QuickInput 目录。**找不到是正常状态**——本工具不需要它。
+
+        优先用用户在设置里指定的自定义路径（支持粘贴 exe 路径 / macro 子目录 /
+        上一级目录，自动规整）；没有或无效时才走自动探测。
+        """
+        custom = self.cfg.quickinput_dir.strip()
+        if custom:
+            root = quickinput.normalize_root(custom)
+            if root and quickinput.is_root(root):
+                return root
+        found = quickinput.candidate_dirs(custom)
+        return found[0] if found else ""
+
+    def guide_qi_setup(self) -> None:
+        """找不到 QuickInput 时把用户带到设置页的自定义路径入口（不弹模态框）。"""
+        self.log("未找到 QuickInput：在「设置 → QuickInput」点「浏览…」"
+                 "选中 QuickInput.exe 所在文件夹（或直接选 exe），选完立即生效并记住", "warn")
+        try:
+            self.notebook.select(self.tab_settings)
+            self.tab_settings.focus_qi_entry()
+        except Exception:  # noqa: BLE001
+            pass
 
     def refresh_status(self) -> None:
         root = self.qi_root
+        custom = self.cfg.quickinput_dir.strip()
         if not root:
-            # 没有 QuickInput 不是「未配置」，而是默认的独立模式
-            self.dot_quickinput.set("独立引擎", theme.COLOR_OK)
+            if custom:
+                # 自定义过路径但当前目录里没有 QuickInput.exe / macro
+                self.dot_quickinput.set("QuickInput 路径无效", theme.COLOR_WARN)
+            else:
+                # 没有 QuickInput 不是「未配置」，而是默认的独立模式
+                self.dot_quickinput.set("独立引擎", theme.COLOR_OK)
         elif quickinput.is_running():
             self.dot_quickinput.set("QuickInput 运行中", theme.COLOR_MUTED)
         else:

@@ -272,6 +272,20 @@ def main() -> int:
         app.update()
         check(app.cfg.quickinput_dir == qi_root, "设置没有保存 QuickInput 目录")
         check("目录有效" in st._qi_state.get(), f"目录状态判断错误: {st._qi_state.get()!r}")
+        # 自定义路径：直接粘贴 exe 路径也要规整成根目录并立即生效
+        st.var_qi.set(os.path.join(qi_root, "QuickInput.exe"))
+        st._save()
+        app.update()
+        check(app.cfg.quickinput_dir == qi_root and app.qi_root == qi_root,
+              f"粘贴 exe 路径未规整为根目录: {app.cfg.quickinput_dir!r}")
+        # 无效路径不得覆盖已保存的有效目录
+        st.var_qi.set(os.path.join(tmp, "not_quickinput"))
+        st._save()
+        app.update()
+        check(app.cfg.quickinput_dir == qi_root, "无效 QuickInput 路径不应写回配置")
+        st.var_qi.set(qi_root)
+        st._save()
+        app.update()
 
         # ---------- 人工修正 ----------
         print("\n[8] 人工修正弹孔")

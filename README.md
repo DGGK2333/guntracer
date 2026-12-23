@@ -41,7 +41,16 @@ QuickInput 自己的菜单里，按一下「装进 QuickInput」即可。找不�
 
 ## 快速开始
 
-**方式一：直接跑（推荐先试）**
+**方式零：下载 Release（推荐给不想装 Python 的人）**
+
+到 [Releases](https://github.com/DGGK2333/guntracer/releases/latest) 下载：
+
+- `GunTracer.exe` —— 单文件绿色版，**下载即用，不用解压也不用安装**；数据都在 `%APPDATA%\GunTracer\`。
+- 或 `GunTracer-v1.0.0-win64.zip` —— 解压后 **exe 就在文件夹根目录**，打开就能看到。
+
+要求：Windows 10/11 64 位。杀毒软件若拦截单文件打包的 Python 程序，选择「允许/信任」即可（源码透明，可自行打包）。
+
+**方式一：直接跑（开发/改代码）**
 
 ```bat
 启动.bat
@@ -56,7 +65,7 @@ python -m pip install -r requirements.txt
 python -m guntracer
 ```
 
-**方式三：打包成单文件 exe**
+**方式三：自己打包成单文件 exe**
 
 ```bat
 build_exe.bat
@@ -65,6 +74,20 @@ build_exe.bat
 产物 `dist\GunTracer.exe`，目标机器不需要装 Python。
 
 要求：Windows 10/11、Python 3.10+（用 exe 则无需 Python）。
+
+### QuickInput 路径（每个人电脑都不一样）
+
+本工具内置引擎，**不装 QuickInput 也能完整使用**；只有想让宏出现在 QuickInput 自己的菜单里才需要指定它。
+不同人解压/安装位置不同，所以：
+
+- 自动探测：桌面 `QuickInput*` 文件夹、`C:\~Z:\` 的 `QuickInput` / `Tools\QuickInput`、
+  `%LOCALAPPDATA%` / `Program Files` / 用户目录、PATH、注册表卸载项与 App Paths。
+- **自定义路径**：「设置 → QuickInput」点「浏览…」选目录，或者直接把路径粘进输入框：
+  选 `QuickInput.exe` 本体、`macro` 子目录、它的上一级目录、带引号的路径都能自动规整；
+  选完**立即保存生效**，不用再点「保存设置」。
+- 在「制作宏 → 装进 QuickInput」或「宏库 → 装进 QuickInput」时若还没找到路径，
+  会自动跳到设置页并把焦点放到路径输入框，指定一次后永久记住。
+- 路径无效时不会覆盖之前保存的有效路径；状态栏会显示「QuickInput 路径无效」提醒。
 
 ---
 
@@ -123,8 +146,9 @@ build_exe.bat
 
 ### ④ 设置
 
-输出目录、默认参数、主题、备份开关。QuickInput 那一栏标着「可选」——自动探测桌面上的
-`Quickinput_*` 文件夹，探不到也不影响使用。
+输出目录、默认参数、主题、备份开关。QuickInput 那一栏标着「可选」——自动探测桌面/常见目录/注册表，
+探不到也不影响使用；**每台电脑路径不同，直接点「浏览…」或粘贴路径即可自定义**，
+选 QuickInput.exe、macro 目录或它的上一级都能自动规整，选完立即保存生效（详见上文「QuickInput 路径」）。
 
 ![设置](docs/screens/04-设置.png)
 
@@ -255,12 +279,12 @@ python tests/run_all.py fast     # 跳过依赖原脚本与实测图的慢速套
 
 | 套件 | 内容 |
 |---|---|
-| `test_properties` | 46 条性质：12 条对应真实修过的 bug（`BUG-xx`），34 条是算法硬约束（`INV-xx`） |
+| `test_properties` | 47 条性质：13 条对应真实修过的 bug（`BUG-xx`），34 条是算法硬约束（`INV-xx`） |
 | `test_detect_equivalence` | 检测逐位等价：33 张图 × 3 模式，坐标差必须为 0 |
 | `test_dp_equivalence` | 分段 DP 逐位等价：24803 例（系统枚举 + 随机 + 稀疏表） |
 | `test_macro_equivalence` | 宏级逐字节等价：27 张图 × 6 个射速 |
 | `test_parity_with_qi` | 与原作者 `qi_macro.py` 现场对跑，27 张图 0 差异 |
-| `test_gui_smoke` | 端到端 57 条断言（检测→生成→安装→宏库→引擎→设置→人工修正→批量） |
+| `test_gui_smoke` | 端到端 59 条断言（检测→生成→安装→宏库→引擎→设置→人工修正→批量） |
 | `test_layout` | 版式 45 条：两个窗口尺寸下无溢出、无塌陷 |
 | `test_standalone` | 独立性：把 QuickInput 全部探测打桩为「不存在」，整套流程必须照常 |
 | `test_engine_live` | 引擎实跑：真按键触发，拦截注入计次并量射速；验证松开即停、运行中改倍率即时生效 |

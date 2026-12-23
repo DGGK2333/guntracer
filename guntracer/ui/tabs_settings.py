@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """设置页：QuickInput 目录、输出目录、默认参数、主题、关于。"""
 
+import os
 import tkinter as tk
 from tkinter import filedialog
 
@@ -34,14 +35,19 @@ class SettingsTab(ttk.Frame):
         self.var_candidates = tk.StringVar(value="")
         picker = ttk.Frame(card)
         picker.columnconfigure(0, weight=1)
-        ttk.Entry(picker, textvariable=self.var_qi).grid(
-            row=0, column=0, sticky="ew", padx=(0, 6))
+        self._qi_entry = ttk.Entry(picker, textvariable=self.var_qi)
+        self._qi_entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         ttk.Button(picker, text="浏览…", width=7, bootstyle="secondary-outline",
                    command=self._browse_qi).grid(row=0, column=1)
         card.add_full(picker)
+        ttk.Label(card, text="每个人的安装位置不同：自动探测不到就点「浏览…」选 QuickInput.exe "
+                             "所在文件夹（或直接选 exe / macro 目录），选完立即生效并记住。",
+                  style="Muted.TLabel", wraplength=440, justify="left").grid(
+            row=card._row, column=0, columnspan=2, sticky="w", pady=(2, 4))
+        card._row += 1
         self.cand_box = ttk.Combobox(card, textvariable=self.var_candidates, state="readonly")
         self.cand_box.bind("<<ComboboxSelected>>", self._pick_candidate)
-        card.add("自动探测", self.cand_box)
+        card.add("自动探测", self.cand_box, hint="探测到的目录，选中即应用")
         card.add_full(common.action_row(card, [
             ("打开目录", "secondary-outline", lambda: common.qi_open(self.app)),
             ("启动 QuickInput", "secondary", lambda: common.qi_open(self.app, "launch")),
@@ -114,22 +120,58 @@ class SettingsTab(ttk.Frame):
 
     # ------------------------------------------------------------ 刷新
     def refresh(self) -> None:
-        candidates = quickinput.candidate_dirs(self.var_qi.get() or self.app.cfg.quickinput_dir)
+        raw = self.var_qi.get().strip() or self.app.cfg.quickinput_dir.strip()
+        candidates = quickinput.candidate_dirs(raw)
         self.cand_box.configure(values=candidates)
-        root = self.var_qi.get() or self.app.qi_root
+        root = quickinput.normalize_root(raw) if raw else self.app.qi_root
         if root and quickinput.is_root(root):
             running = "运行中" if quickinput.is_running() else "未运行"
             macros = len(quickinput.list_installed(root))
-            self._qi_state.set(f"目录有效 · QuickInput {running} · 已扫描到 {macros} 个宏文件")
+            source = "自定义目录" if raw else "自动探测"
+            self._qi_state.set(f"{source}有效 · QuickInput {running} · 已扫描到 {macros} 个宏文件")
+        elif raw:
+            self._qi_state.set(f"路径无效：{raw}\n里面既没有 QuickInput*.exe 也没有 macro 子目录，"
+                               f"请重新「浏览…」选择")
         else:
-            self._qi_state.set("未找到 QuickInput —— 独立模式，功能不受影响")
+            self._qi_state.set("未找到 QuickInput —— 独立模式，功能不受影响；"
+                               "要装进它请点「浏览…」指定目录")
+
+    def focus_qi_entry(self) -> None:
+        """引导用户填自定义路径时，把焦点放到目录输入框并全选。"""
+        try:
+            self._qi_entry.focus_set()
+            self._qi_entry.selection_range(0, "end")
+            self._qi_entry.icursor("end")
+        except tk.TclError:
+            pass
 
     # ------------------------------------------------------------ 事件
     def _browse_qi(self) -> None:
-        path = filedialog.askdirectory(title="选择 QuickInput 目录（含 QuickInput.exe）")
+        start = quickinput.normalize_root(self.var_qi.get() or self.app.cfg.quickinput_dir)
+        if not start or not os.path.isdir(start):
+            start = os.path.expanduser("~")
+        path = filedialog.askdirectory(title="选择 QuickInput 目录（含 QuickInput.exe 的那一层）",
+                                       initialdir=start)
         if path:
-            self.var_qi.set(path)
-            self.refresh()
+            self._apply_qi_path(path)
+
+    def _apply_qi_path(self, path: str) -> bool:
+        """把用户选的/探测到的路径规整、校验、立即保存并生效。"""
+        raw = (path or "").strip()
+        if not raw:
+            return False
+        root = quickinput.normalize_root(raw)
+        if not root or not quickinput.is_root(root):
+            self._qi_state.set(f"路径无效：{raw}\n里面既没有 QuickInput*.exe 也没有 macro 子目录")
+            self.app.log(f"QuickInput 目录无效（需要 QuickInput.exe 或 macro 子目录）：{raw}", "error")
+            return False
+        self.var_qi.set(root)
+        self.app.cfg.quickinput_dir = root
+        self.app.cfg.save()
+        self.refresh()
+        self.app.refresh_status()
+        self.app.log(f"QuickInput 目录已设为 {root}", "ok")
+        return True
 
     def _browse_out(self) -> None:
         path = filedialog.askdirectory(title="选择宏输出目录")
@@ -139,12 +181,22 @@ class SettingsTab(ttk.Frame):
     def _pick_candidate(self, _event=None) -> None:
         path = self.var_candidates.get()
         if path:
-            self.var_qi.set(path)
-            self.refresh()
+            self._apply_qi_path(path)
 
     def _save(self) -> None:
         cfg = self.app.cfg
-        cfg.quickinput_dir = self.var_qi.get().strip()
+        raw_qi = self.var_qi.get().strip()
+        if raw_qi:
+            root = quickinput.normalize_root(raw_qi)
+            if not root or not quickinput.is_root(root):
+                self.app.log(f"QuickInput 目录无效（需要 QuickInput.exe 或 macro 子目录）：{raw_qi}",
+                             "error")
+                self.refresh()
+                return
+            cfg.quickinput_dir = root
+            self.var_qi.set(root)
+        else:
+            cfg.quickinput_dir = ""
         cfg.out_dir = self.var_out.get().strip()
         cfg.install_backup = bool(self.var_backup.get())
         cfg.detection_mode = self.var_mode.get()
