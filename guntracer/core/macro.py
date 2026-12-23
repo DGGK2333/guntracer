@@ -170,6 +170,92 @@ def _table_upto(scale: float, max_count: int) -> int:
     return int(math.ceil(max_count / scale)) + 2
 
 
+# ---------------------------------------------------------------- 可达和兜底
+
+
+_SUM_MASK_CACHE: Dict[Tuple[float, int, int], int] = {}
+
+
+def _reachable_sum_mask(scale: float, n: int, limit: int) -> int:
+    """n 段可达计数之和的位图：第 k 位为 1 ⇔ k 能由 n 个可达计数精确凑出。
+
+    可达集在缩放 >1 时是稀疏的，某些计数用 n 段根本凑不出（例如 scale≈2.44、
+    n=3 时的 1/3/5）。这里一次性算出所有可达和，供 ``fit_counts`` 取最近值。
+    """
+    key = (float(scale), int(n), int(limit))
+    cached = _SUM_MASK_CACHE.get(key)
+    if cached is not None:
+        return cached
+    table = _attainable(float(scale), _table_upto(float(scale), int(limit)))
+    cands = sorted(k for k in table if 0 <= k <= limit)
+    mask = 1
+    cap_mask = (1 << (limit + 1)) - 1
+    for _ in range(n):
+        nxt = 0
+        for k in cands:
+            nxt |= mask << k
+        mask = nxt & cap_mask
+    if len(_SUM_MASK_CACHE) > 128:
+        _SUM_MASK_CACHE.clear()
+    _SUM_MASK_CACHE[key] = mask
+    return mask
+
+
+def _nearest_bit(mask: int, value: float) -> int:
+    """位图里离实数值 value 最近的置位位置（同距取较大值，保住该发在方向上的位移）。"""
+    value = max(0.0, float(value))
+    floor_v = int(math.floor(value))
+    low_bits = mask & ((1 << (floor_v + 1)) - 1)
+    best = None
+    best_dist = float("inf")
+    if low_bits:
+        low = low_bits.bit_length() - 1
+        best, best_dist = low, value - low
+    ceil_v = int(math.ceil(value))
+    high_bits = mask >> ceil_v
+    if high_bits:
+        high = ceil_v + ((high_bits & -high_bits).bit_length() - 1)
+        dist = high - value
+        if dist <= best_dist:
+            best = high
+    return int(best if best is not None else 0)
+
+
+def fit_counts(deltas: Sequence[float], scale: float, segments: int) -> List[int]:
+    """逐发像素位移 → 整数计数，且每个计数都保证能被 n 段精确凑出。
+
+    可达计数稠密（缩放 ≤1）时，结果与 ``cum_round`` **逐位一致**；
+    缩放 >1 时可达集稀疏，某发目标计数可能无精确解（scale≈2.44、3 段凑不出 5）。
+    这时取最近的可达和，偏差以「累计残差」形式带到下一发——误差不随发数累积，
+    也不会让整条宏生成/调参失败。每发内部仍由 ``split_count`` 精确凑出该计数。
+    """
+    n = max(2, int(segments))
+    if not deltas:
+        return []
+    scale = float(scale)
+    max_mag = max(abs(float(d)) for d in deltas) * scale
+    tail = int(math.ceil(scale)) + 2
+    limit = int(math.ceil(max_mag)) + tail * (n + 2) + 8
+    mask = _reachable_sum_mask(scale, n, limit)
+
+    counts: List[int] = []
+    af = 0.0
+    ai = 0
+    for delta in deltas:
+        af += float(delta) * scale
+        exact = int(round(af)) - ai          # 与 cum_round 完全同一条路径
+        if abs(exact) <= limit and (mask >> abs(exact)) & 1:
+            c = exact
+        else:
+            desired = af - ai
+            sign = 1 if desired >= 0 else -1
+            reach = _nearest_bit(mask, min(abs(desired), float(limit)))
+            c = sign * reach
+        counts.append(c)
+        ai += c
+    return counts
+
+
 def _scale_of(table: Dict[int, int]) -> str:
     """从可达表反推缩放（表里 count->p，取 p 最大那项的比值）。"""
     try:

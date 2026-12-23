@@ -8,6 +8,7 @@
 """
 
 import json
+import math
 import os
 import random
 import shutil
@@ -247,6 +248,35 @@ def _():
     assert stats.sent == 11 and stats.blocked == 1, (stats.sent, stats.blocked)
 
 
+@prop("BUG-12 稀疏缩放调倍率不得因「拆 N 段无解」失败（曾导致无法调参、宏打不开）")
+def _():
+    from guntracer import engine as E
+    from guntracer.core.gain import Gain
+
+    base = pipeline.Options(rpm=900, name="fit", scale_x=1.0, scale_y=1.0)
+    gen = pipeline.generate([EXAMPLE], base)
+    # Y×0.9 + 锁 2.475 → 缩放 X=2.2275 / Y=0.9；该缩放下原先有发凑不出 3 段而整条抛错
+    bad = Gain(y_factor=0.9, lock=True, ratio=2.475)
+    regen = pipeline.generate([EXAMPLE], pipeline.Options(
+        rpm=900, name="fit", scale_x=1.0, scale_y=1.0, gain=bad))
+    assert len(regen.build.rows) == len(gen.build.rows)
+    assert any("最近可达" in note for note in regen.build.notes), regen.build.notes
+
+    # 引擎实时调参与重新生成共用一条路径：都必须成功且逐发一致
+    eng = E.RecoilEngine(gen.macro, E.EngineConfig(
+        trigger_vk=0x7B, gain_y=0.9, lock=True, x_ratio=2.475), plan=gen.plan)
+    played = [(sum(s.dx for s in shot), sum(s.dy for s in shot)) for shot in eng._shots]
+    assert played == [(r.cx, r.cy) for r in regen.build.rows]
+
+    # 累计误差有界：不超过半个可达步长，不随发数漂移
+    for scale, deltas, total in (
+            (2.2275, [dx for dx, _ in gen.plan.deltas], regen.build.total_x),
+            (0.9, [dy for _, dy in gen.plan.deltas], regen.build.total_y)):
+        ideal = sum(d * scale for d in deltas)
+        bound = 0.5 * math.ceil(scale) + 0.5 + 1e-9
+        assert abs(total - ideal) <= bound, (scale, total, ideal, bound)
+
+
 @prop("INV-23 锁定比例时 x/y 恒等于设定比例（与 Y 倍数、基准无关）")
 def _():
     from guntracer.core.gain import Gain
@@ -440,6 +470,32 @@ def _():
         assert gain_from_dict(lib.gain_for("both")).y_factor == 0.75
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+@prop("INV-34 任意缩放下按配方重算都不失败，稠密缩放与 cum_round 逐位一致且累计误差有界")
+def _():
+    r = rng(34)
+    for case in range(40):
+        n = r.randint(8, 26)
+        deltas = [(r.uniform(-12, 12), r.uniform(-24, -1)) for _ in range(n)]
+        plan = pipeline.BuildPlan(deltas=deltas,
+                                  rpm=r.choice([500, 600, 700, 850, 900, 1000]),
+                                  segments=r.randint(2, 8))
+        sx, sy = r.uniform(0.25, 4.0), r.uniform(0.25, 4.0)
+        build = pipeline.build_from_plan(plan, sx, sy, "fit")
+        assert len(build.rows) == n
+        for row in build.rows:
+            assert sum(row.x_counts) == row.cx and sum(row.y_counts) == row.cy
+        for scale, pick, total in ((sx, 0, build.total_x), (sy, 1, build.total_y)):
+            ideal = sum(d[pick] * scale for d in deltas)
+            bound = 0.5 * math.ceil(scale) + 0.5 + 1e-9
+            assert abs(total - ideal) <= bound, (case, scale, total, ideal, bound)
+    # 可达计数稠密时必须与 cum_round 完全一致（既有生成的逐字节输出不变）
+    for case in range(40):
+        vals = [r.uniform(-10, 10) for _ in range(r.randint(5, 30))]
+        scale = r.uniform(0.2, 1.0)
+        n = r.randint(2, 8)
+        assert M.fit_counts(vals, scale, n) == M.cum_round([v * scale for v in vals])
 
 
 @prop("INV-01 时间轴零误差：W/speed 精确等于 60000/rpm")

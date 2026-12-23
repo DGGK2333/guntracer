@@ -206,20 +206,37 @@ class EngineTab(ttk.Frame):
         self._sync_gain()
         if self._loading_gain:
             return
-        # 无论引擎是否在跑，都把倍率记到当前宏名下——下次选中自动带回
         name = self.var_macro.get()
-        if name:
-            self._save_macro_gain(name)
         engine = self.app.engine
-        if engine is None or not engine.running:
+        running = engine is not None and engine.running
+        # 先应用、确认有效后才记到宏名下：失败绝不写回，避免把宏记成打不开的坏倍率
+        try:
+            gain = self._gain()
+            if running:
+                cfg = self._build_config()
+                eff = engine.apply_gain(gain, cfg.scale_x, cfg.scale_y, cfg.rate)
+            else:
+                base_x, base_y = self._base_scale()
+                gain.validate(base_x, base_y)
+                eff = gain.effective(base_x, base_y)
+        except (ValueError, ZeroDivisionError, RuntimeError) as exc:
+            self.app.log(f"倍率未生效：{exc}（保留该宏上一个可用倍率）", "warn")
             return
         try:
-            cfg = self._build_config()
-            eff = engine.apply_gain(self._gain(), cfg.scale_x, cfg.scale_y, cfg.rate)
+            if name:
+                self._save_macro_gain(name)
+        except Exception as exc:  # noqa: BLE001  记录失败不影响本次已生效的调参
+            self.app.log(f"倍率已生效但保存失败：{exc}", "warn")
+        if running:
             mode = "精确重算（与制作页一致）" if engine.exact else "近似（缺像素配方）"
             self.app.log(f"引擎倍率实时更新 → X={eff[0]:.4g} Y={eff[1]:.4g} · {mode}", "ok")
-        except (ValueError, ZeroDivisionError) as exc:
-            self.app.log(f"倍率未生效：{exc}", "warn")
+
+    def _base_scale(self):
+        """当前生效的基准缩放：界面填了就用界面值，否则用宏自带的 moveScale。"""
+        record = self._selected_record()
+        base_x = common.num_or_none(self.var_sx) or (record.scale_x if record else 0.0) or 1.0
+        base_y = common.num_or_none(self.var_sy) or (record.scale_y if record else 0.0) or 1.0
+        return base_x, base_y
 
     # ------------------------------------------------------------ 刷新
     def refresh(self) -> None:
@@ -262,11 +279,22 @@ class EngineTab(ttk.Frame):
                 return record
         return None
 
-    def _load_macro_gain(self, name: str) -> None:
-        """把该宏上次调好的倍率读进界面（不触发回写）。"""
+    def _load_macro_gain(self, name: str, record=None) -> None:
+        """把该宏上次调好的倍率读进界面（不触发回写）。
+
+        旧版本可能把失败的倍率也记了进去（如 0 / 负数）；读到时先校验，
+        失效的按不缩放处理，保证宏还能启动。
+        """
         from ..library import gain_from_dict
 
         gain = gain_from_dict(self.app.library.gain_for(name))
+        if record is not None:
+            try:
+                gain.validate(record.scale_x or 1.0, record.scale_y or 1.0)
+            except ValueError as exc:
+                self.app.log(f"{name} 记着的倍率已失效（{exc}），按不缩放处理，请重调", "warn")
+                gain = Gain()
+                self.app.library.set_gain(name, {})
         self._loading_gain = True
         try:
             self.var_gain_y.set(f"{gain.y_factor:g}")
@@ -291,7 +319,7 @@ class EngineTab(ttk.Frame):
         if record is None:
             self.var_macro_info.set("没有选中宏：先去「宏库」或「制作宏」弄一个")
             return
-        self._load_macro_gain(record.name)
+        self._load_macro_gain(record.name, record)
         # 运行中换宏：直接用新宏（及其自带倍率）重启，不用手动停再启
         if auto_switch and self.app.engine is not None and self.app.engine.running:
             self.app.log(f"切换到 {record.name}，重启引擎")

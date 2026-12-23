@@ -51,16 +51,33 @@ class BuildPlan:
 
 
 def build_from_plan(plan: BuildPlan, scale_x: float, scale_y: float, name: str) -> macro_mod.MacroBuild:
-    """按配方与给定缩放重算宏（第一页生成与引擎实时调参共用这一条路径）。"""
+    """按配方与给定缩放重算宏（第一页生成与引擎实时调参共用这一条路径）。
+
+    计数用 ``fit_counts`` 换算：能精确可达时与 ``cum_round`` 逐位一致；
+    缩放 >1 导致可达计数稀疏、某发凑不出时取最近可达值并把误差累计扩散到下一发，
+    绝不因「拆 N 段无解」让生成或实时调参失败。
+    """
     if scale_x <= 0 or scale_y <= 0:
         raise ValueError("缩放必须大于 0")
-    cx = macro_mod.cum_round([dx * scale_x for dx, _ in plan.deltas])
-    cy = macro_mod.cum_round([dy * scale_y for _, dy in plan.deltas])
+    px = [dx for dx, _ in plan.deltas]
+    py = [dy for _, dy in plan.deltas]
+    cx = macro_mod.fit_counts(px, scale_x, plan.segments)
+    cy = macro_mod.fit_counts(py, scale_y, plan.segments)
     build = macro_mod.build_macro(cx, cy, name, plan.rpm, scale_x, scale_y,
                                  plan.segments, plan.min_wait, plan.cap)
     macro_mod.verify_macro(build, len(plan.deltas) + 1)
     build.macro["key"] = int(plan.trigger_vk)
     build.macro["key1"] = int(plan.trigger_vk)
+
+    raw_x = macro_mod.cum_round([v * scale_x for v in px])
+    raw_y = macro_mod.cum_round([v * scale_y for v in py])
+    fit_x = sum(1 for a, b in zip(cx, raw_x) if a != b)
+    fit_y = sum(1 for a, b in zip(cy, raw_y) if a != b)
+    if fit_x or fit_y:
+        build.notes.append(
+            f"缩放 X={scale_x:g} / Y={scale_y:g} 下可达计数稀疏："
+            f"{fit_x} 处 X 计数、{fit_y} 处 Y 计数无精确分段，"
+            f"已取最近可达值并逐发累计扩散（总量不漂移）")
     return build
 
 

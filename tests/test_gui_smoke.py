@@ -234,6 +234,33 @@ def main() -> int:
         check(abs(float(eng.var_gain_y.get()) - 1.3) < 1e-6,
               f"切回原枪自动恢复: {eng.var_gain_y.get()}")
 
+        # ---------- 倍率失败不写回 ----------
+        print("\n[6d] 非法倍率不得写回宏")
+        eng.var_gain_y.set("0")
+        eng._apply_gain_live()
+        app.update()
+        bad_saved = app.library.gain_for("t_ar57")
+        check(bad_saved is not None and abs(bad_saved["y"] - 1.3) < 1e-9,
+              f"失败的倍率被写回了：{bad_saved}")
+        eng.var_gain_y.set("1.3")
+        eng._apply_gain_live()
+        app.update()
+        # 稀疏缩放（2.475 倍）在旧版会「拆 3 段无解」直接失败；现在必须能应用并保持精确
+        eng.var_lock.set(True)
+        eng.var_ratio.set("2.475")
+        eng._apply_gain_live()
+        app.update()
+        sparse_saved = app.library.gain_for("t_ar57")
+        check(sparse_saved is not None
+              and abs((sparse_saved.get("ratio") or 0.0) - 2.475) < 1e-9,
+              f"稀疏缩放的倍率没记下来：{sparse_saved}")
+        eng._start()
+        app.update()
+        check(app.engine is not None and app.engine.running,
+              "稀疏缩放倍率下引擎仍能启动（旧版这里启动失败）")
+        eng._stop()
+        app.update()
+
         # ---------- 设置页 ----------
         print("\n[7] 设置页")
         app.notebook.select(app.tab_settings)
